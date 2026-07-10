@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "phloemetry"
+version = "0.1.0"
+description = "Desktop app to measure sieve tube and sieve plate morphology from SEM micrographs."
+readme = "README.md"
+requires-python = ">=3.10,<3.13"
+license = { file = "LICENSE" }
+authors = [{ name = "Phloemetry contributors" }]
+keywords = ["SEM", "phloem", "sieve plate", "microscopy", "image analysis", "morphometry"]
+
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "opencv-python-headless>=4.9",
+    "scikit-image>=0.22",
+    "tifffile>=2024.1.30",
+    "pillow>=10.0",
+    "pandas>=2.0",
+    "openpyxl>=3.1",
+    "pydantic>=2.5",
+    "jinja2>=3.1",
+]
+
+[project.optional-dependencies]
+gui = ["PySide6>=6.6"]
+ml = ["onnxruntime>=1.17"]          # Phase 3 inference (training extras kept out of the shipped app)
+train = ["torch>=2.2", "cellpose>=3.0"]  # Phase 3 training (developer machines only)
+dev = ["pytest>=8.0", "pytest-cov>=4.1", "ruff>=0.3"]
+
+[project.scripts]
+phloemetry = "phloemetry.cli:main"
+
+[project.gui-scripts]
+phloemetry-gui = "phloemetry.ui.app:main"
+
+[tool.setuptools.packages.find]
+include = ["phloemetry*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"

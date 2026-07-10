@@ -1,0 +1,9 @@
+-r requirements.txt
+
+# Testing & linting
+pytest>=8.0
+pytest-cov>=4.1
+ruff>=0.3
+
+# Packaging (Phase 4)
+pyinstaller>=6.4

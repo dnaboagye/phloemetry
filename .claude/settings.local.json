@@ -1,0 +1,15 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python3 -m pip --version)",
+      "Bash(git --version)",
+      "Bash(python3 -)",
+      "Bash(python3 -m venv .venv)",
+      "Bash(.venv/bin/python -m pip install --upgrade pip -q)",
+      "Bash(.venv/bin/python --version)",
+      "Bash(python3 -m venv /private/tmp/claude-501/-Users-desmond-Claude-Projects-Sieve-Tube-Plate-Analysis-App/5430c6dc-92ad-41b3-b49e-30b323ce9bee/scratchpad/venv)",
+      "Bash(/private/tmp/claude-501/-Users-desmond-Claude-Projects-Sieve-Tube-Plate-Analysis-App/5430c6dc-92ad-41b3-b49e-30b323ce9bee/scratchpad/venv/bin/python -m pip install --upgrade pip -q)",
+      "Bash(/private/tmp/claude-501/-Users-desmond-Claude-Projects-Sieve-Tube-Plate-Analysis-App/5430c6dc-92ad-41b3-b49e-30b323ce9bee/scratchpad/venv/bin/python --version)"
+    ]
+  }
+}

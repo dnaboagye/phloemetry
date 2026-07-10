@@ -1,0 +1,58 @@
+"""Headless analysis core — the science layer shared by GUI, CLI, and tests.
+
+Public API (import from :mod:`phloemetry.core`):
+
+* :func:`analyze_file`, :func:`analyze_array` — run the full pipeline.
+* :func:`calibration_from_scalebar`, :func:`calibration_from_um_per_px`.
+* :func:`load_image` — load a micrograph + read embedded calibration/databar.
+* schema models (:class:`ImageAnalysisResult`, :class:`AnalysisParams`, ...).
+* :class:`Project` — on-disk project/calibration/result store.
+* export helpers (:func:`export_all`, :func:`export_batch`, ...).
+"""
+
+from .calibration import (
+    calibration_from_scalebar,
+    calibration_from_um_per_px,
+    area_uncertainty_fraction,
+    length_uncertainty_fraction,
+)
+from .export import (
+    aggregate_batch,
+    export_all,
+    export_batch,
+    export_excel,
+    export_report_html,
+    read_result_json,
+    write_result_json,
+)
+from .imageio import LoadedImage, load_image
+from .overlay import render_overlay, save_overlay_png
+from .pipeline import UncalibratedError, analyze_array, analyze_file
+from .project import Project
+from .schema import (
+    AnalysisParams,
+    Calibration,
+    CalibrationSource,
+    DetectionStrategyName,
+    ImageAnalysisResult,
+    PlateMeasurement,
+    PoreMeasurement,
+    PoreParams,
+    PreprocessingParams,
+    SegmentationParams,
+    TubeMeasurement,
+)
+
+__all__ = [
+    "analyze_file", "analyze_array", "UncalibratedError",
+    "calibration_from_scalebar", "calibration_from_um_per_px",
+    "area_uncertainty_fraction", "length_uncertainty_fraction",
+    "load_image", "LoadedImage",
+    "render_overlay", "save_overlay_png",
+    "export_all", "export_batch", "export_excel", "export_report_html",
+    "aggregate_batch", "read_result_json", "write_result_json",
+    "Project",
+    "AnalysisParams", "Calibration", "CalibrationSource", "DetectionStrategyName",
+    "ImageAnalysisResult", "PlateMeasurement", "PoreMeasurement",
+    "PoreParams", "PreprocessingParams", "SegmentationParams", "TubeMeasurement",
+]

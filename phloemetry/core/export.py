@@ -1,0 +1,235 @@
+"""Result serialization and export: JSON, CSV, Excel, annotated image, HTML report.
+
+Every export is derived from an :class:`ImageAnalysisResult`, which already
+carries the calibration and the full parameter set, so exported artifacts are
+self-describing and reproducible. Batch mode aggregates one summary row per image
+into a single table.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterable
+
+import numpy as np
+import pandas as pd
+from jinja2 import Template
+
+from .overlay import save_overlay_png
+from .schema import ImageAnalysisResult
+
+
+# --------------------------------------------------------------------------- #
+# JSON (round-trippable)
+# --------------------------------------------------------------------------- #
+def write_result_json(result: ImageAnalysisResult, path: str | Path) -> None:
+    Path(path).write_text(result.model_dump_json(indent=2), encoding="utf-8")
+
+
+def read_result_json(path: str | Path) -> ImageAnalysisResult:
+    return ImageAnalysisResult.model_validate_json(Path(path).read_text(encoding="utf-8"))
+
+
+# --------------------------------------------------------------------------- #
+# DataFrames
+# --------------------------------------------------------------------------- #
+def pores_dataframe(result: ImageAnalysisResult) -> pd.DataFrame:
+    rows = []
+    for p in result.pores:
+        rows.append({
+            "pore_id": p.id, "plate_id": p.plate_id,
+            "area_um2": p.area_um2, "area_px": p.area_px,
+            "perimeter_um": p.perimeter_um,
+            "equivalent_diameter_um": p.equivalent_diameter_um,
+            "eccentricity": p.eccentricity, "solidity": p.solidity,
+            "centroid_x_px": p.centroid_px[0], "centroid_y_px": p.centroid_px[1],
+            "edge_touching": p.edge_touching, "excluded": p.excluded,
+            "exclude_reason": p.exclude_reason, "source": p.source.value,
+        })
+    return pd.DataFrame(rows, columns=[
+        "pore_id", "plate_id", "area_um2", "area_px", "perimeter_um",
+        "equivalent_diameter_um", "eccentricity", "solidity",
+        "centroid_x_px", "centroid_y_px", "edge_touching", "excluded",
+        "exclude_reason", "source"])
+
+
+def plates_dataframe(result: ImageAnalysisResult) -> pd.DataFrame:
+    rows = []
+    for pl in result.plates:
+        s = pl.stats
+        rows.append({
+            "plate_id": pl.id, "tube_id": pl.tube_id,
+            "plate_area_um2": pl.area_um2, "plate_perimeter_um": pl.perimeter_um,
+            "n_pores": s.count, "n_pores_excluded": s.excluded_count,
+            "total_pore_area_um2": s.total_pore_area_um2,
+            "porosity": pl.porosity,
+            "mean_pore_area_um2": s.mean_area_um2,
+            "median_pore_area_um2": s.median_area_um2,
+            "sd_pore_area_um2": s.sd_area_um2,
+            "min_pore_area_um2": s.min_area_um2,
+            "max_pore_area_um2": s.max_area_um2,
+        })
+    return pd.DataFrame(rows)
+
+
+def tubes_dataframe(result: ImageAnalysisResult) -> pd.DataFrame:
+    rows = [{
+        "tube_id": t.id, "area_um2": t.area_um2, "perimeter_um": t.perimeter_um,
+        "equivalent_diameter_um": t.equivalent_diameter_um,
+        "edge_touching": t.edge_touching,
+    } for t in result.tubes]
+    return pd.DataFrame(rows)
+
+
+def summary_row(result: ImageAnalysisResult) -> dict:
+    """One-row-per-image summary used by batch aggregation."""
+    s = result.image_stats
+    total_plate_area = sum(pl.area_um2 for pl in result.plates)
+    porosity = (s.total_pore_area_um2 / total_plate_area) if total_plate_area > 0 else 0.0
+    return {
+        "image": Path(result.image_path).name,
+        "n_tubes": len(result.tubes),
+        "n_plates": len(result.plates),
+        "n_pores": s.count,
+        "n_pores_excluded": s.excluded_count,
+        "total_plate_area_um2": total_plate_area,
+        "total_pore_area_um2": s.total_pore_area_um2,
+        "porosity": porosity,
+        "mean_pore_area_um2": s.mean_area_um2,
+        "median_pore_area_um2": s.median_area_um2,
+        "sd_pore_area_um2": s.sd_area_um2,
+        "min_pore_area_um2": s.min_area_um2,
+        "max_pore_area_um2": s.max_area_um2,
+        "um_per_px": result.calibration.um_per_px,
+        "calibration_source": result.calibration.source.value,
+        "strategy": result.params.strategy.value,
+    }
+
+
+# --------------------------------------------------------------------------- #
+# File exports
+# --------------------------------------------------------------------------- #
+def export_csvs(result: ImageAnalysisResult, out_dir: str | Path, stem: str) -> list[Path]:
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    written = []
+    for name, df in (("pores", pores_dataframe(result)),
+                     ("plates", plates_dataframe(result)),
+                     ("tubes", tubes_dataframe(result))):
+        p = out_dir / f"{stem}_{name}.csv"
+        df.to_csv(p, index=False)
+        written.append(p)
+    return written
+
+
+def export_excel(result: ImageAnalysisResult, path: str | Path) -> Path:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with pd.ExcelWriter(path, engine="openpyxl") as xl:
+        pd.DataFrame([summary_row(result)]).to_excel(xl, sheet_name="summary", index=False)
+        tubes_dataframe(result).to_excel(xl, sheet_name="tubes", index=False)
+        plates_dataframe(result).to_excel(xl, sheet_name="plates", index=False)
+        pores_dataframe(result).to_excel(xl, sheet_name="pores", index=False)
+        _params_dataframe(result).to_excel(xl, sheet_name="parameters", index=False)
+    return path
+
+
+def _params_dataframe(result: ImageAnalysisResult) -> pd.DataFrame:
+    """Flatten the parameter set + calibration for an audit sheet."""
+    flat = {
+        "app_version": result.app_version,
+        "created_utc": result.created_utc,
+        "image_sha1": result.image_sha1,
+        "strategy": result.params.strategy.value,
+        "um_per_px_x": result.calibration.um_per_px_x,
+        "um_per_px_y": result.calibration.um_per_px_y,
+        "calibration_source": result.calibration.source.value,
+        "calibration_rel_uncertainty": result.calibration.rel_uncertainty,
+    }
+    flat.update({f"pre.{k}": v for k, v in result.params.preprocessing.model_dump().items()})
+    flat.update({f"seg.{k}": v for k, v in result.params.segmentation.model_dump().items()})
+    flat.update({f"pore.{k}": v for k, v in result.params.pores.model_dump().items()})
+    return pd.DataFrame([{"parameter": k, "value": v} for k, v in flat.items()])
+
+
+_REPORT_TEMPLATE = Template("""<!doctype html>
+<html><head><meta charset="utf-8"><title>Phloemetry report — {{ name }}</title>
+<style>
+ body{font-family:-apple-system,Segoe UI,Roboto,sans-serif;margin:2rem;color:#1a1a1a}
+ h1{font-size:1.4rem} h2{font-size:1.05rem;margin-top:1.6rem;border-bottom:1px solid #ddd;padding-bottom:.2rem}
+ table{border-collapse:collapse;font-size:.85rem} td,th{border:1px solid #ccc;padding:3px 8px;text-align:right}
+ th{background:#f4f4f4} td:first-child,th:first-child{text-align:left}
+ .kv td{border:none;padding:2px 12px 2px 0;text-align:left} img{max-width:100%;border:1px solid #ccc}
+ .muted{color:#777}
+</style></head><body>
+<h1>Phloemetry analysis report</h1>
+<table class="kv">
+ <tr><td><b>Image</b></td><td>{{ name }}</td></tr>
+ <tr><td><b>Analyzed</b></td><td>{{ result.created_utc }} · Phloemetry {{ result.app_version }}</td></tr>
+ <tr><td><b>Calibration</b></td><td>{{ '%.5g'|format(result.calibration.um_per_px) }} µm/px
+   ({{ result.calibration.source.value }}{% if result.calibration.rel_uncertainty %},
+   ±{{ '%.1f'|format(result.calibration.rel_uncertainty*100) }}%{% endif %})</td></tr>
+ <tr><td><b>Strategy</b></td><td>{{ result.params.strategy.value }}</td></tr>
+</table>
+{% if overlay_rel %}<h2>Annotated image</h2><img src="{{ overlay_rel }}">{% endif %}
+<h2>Image summary</h2>
+<table><tr>{% for k in summary.keys() %}<th>{{ k }}</th>{% endfor %}</tr>
+<tr>{% for v in summary.values() %}<td>{{ ('%.4g'|format(v)) if v is number else v }}</td>{% endfor %}</tr></table>
+<h2>Per-plate</h2>{{ plates_html }}
+<h2>Pores {% if result.image_stats.excluded_count %}<span class="muted">({{ result.image_stats.excluded_count }} excluded)</span>{% endif %}</h2>{{ pores_html }}
+{% if result.warnings %}<h2>Warnings</h2><ul>{% for w in result.warnings %}<li>{{ w }}</li>{% endfor %}</ul>{% endif %}
+</body></html>""")
+
+
+def export_report_html(result: ImageAnalysisResult, path: str | Path,
+                       overlay_rel: str | None = None) -> Path:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    html = _REPORT_TEMPLATE.render(
+        name=Path(result.image_path).name, result=result,
+        summary=summary_row(result), overlay_rel=overlay_rel,
+        plates_html=plates_dataframe(result).round(4).to_html(index=False),
+        pores_html=pores_dataframe(result).round(4).to_html(index=False),
+    )
+    path.write_text(html, encoding="utf-8")
+    return path
+
+
+def export_all(result: ImageAnalysisResult, base_image, out_dir: str | Path,
+               stem: str | None = None) -> dict[str, Path]:
+    """Write the full result bundle (JSON, CSVs, Excel, overlay PNG, HTML report)."""
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stem = stem or Path(result.image_path).stem
+    paths: dict[str, Path] = {}
+
+    paths["json"] = out_dir / f"{stem}_result.json"
+    write_result_json(result, paths["json"])
+    export_csvs(result, out_dir, stem)
+    paths["excel"] = export_excel(result, out_dir / f"{stem}.xlsx")
+    paths["overlay"] = out_dir / f"{stem}_overlay.png"
+    save_overlay_png(base_image, result, str(paths["overlay"]))
+    paths["report"] = export_report_html(result, out_dir / f"{stem}_report.html",
+                                          overlay_rel=paths["overlay"].name)
+    return paths
+
+
+# --------------------------------------------------------------------------- #
+# Batch aggregation
+# --------------------------------------------------------------------------- #
+def aggregate_batch(results: Iterable[ImageAnalysisResult]) -> pd.DataFrame:
+    return pd.DataFrame([summary_row(r) for r in results])
+
+
+def export_batch(results: list[ImageAnalysisResult], out_dir: str | Path) -> dict[str, Path]:
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    df = aggregate_batch(results)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    csv_path = out_dir / f"batch_summary_{stamp}.csv"
+    xlsx_path = out_dir / f"batch_summary_{stamp}.xlsx"
+    df.to_csv(csv_path, index=False)
+    with pd.ExcelWriter(xlsx_path, engine="openpyxl") as xl:
+        df.to_excel(xl, sheet_name="batch_summary", index=False)
+    return {"csv": csv_path, "excel": xlsx_path}

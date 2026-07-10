@@ -1,0 +1,15 @@
+# Core runtime dependencies for Phloemetry (Phase 1).
+# Pinned to compatible minimums; use `pip install -e .` to resolve via pyproject.toml.
+numpy>=1.24
+scipy>=1.10
+opencv-python-headless>=4.9
+scikit-image>=0.22
+tifffile>=2024.1.30
+pillow>=10.0
+pandas>=2.0
+openpyxl>=3.1
+pydantic>=2.5
+jinja2>=3.1
+
+# GUI (needed to run the desktop app; headless CI/batch does not require it)
+PySide6>=6.6

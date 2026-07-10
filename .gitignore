@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+*.spec.bak
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Test / coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editors
+.idea/
+.vscode/
+*.swp
+
+# App runtime data (user projects live outside the repo)
+/runtime_projects/
+*.sqlite
+*.sqlite-journal
+
+# Large binary sample micrographs are NOT committed (see sample_images/README.md)
+Sample Measurements/
+sample_images/*.tif
+sample_images/*.tiff
+
+# PyInstaller
+*.manifest

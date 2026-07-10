@@ -1,0 +1,131 @@
+"""Project store: folder layout, SQLite index, and per-image calibration.
+
+A *project* is a directory that collects the micrographs a user is working on,
+their calibrations, analysis results, verified annotations, and (later) trained
+models. Calibration is persisted per image (keyed by content hash, so it follows
+the image even if renamed/moved). The SQLite index enables fast batch listing and
+aggregation without re-reading every JSON sidecar.
+
+The layout is documented in :mod:`phloemetry.core.annotations`.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+from typing import Optional
+
+from .schema import Calibration, ImageAnalysisResult
+
+SUBDIRS = ("images", "annotations", "ground_truth", "masks", "results", "models")
+
+
+class Project:
+    def __init__(self, root: str | Path):
+        self.root = Path(root)
+        self.db_path = self.root / "index.sqlite"
+
+    # ---- lifecycle ---- #
+    @classmethod
+    def create(cls, root: str | Path, name: str | None = None) -> "Project":
+        proj = cls(root)
+        proj.root.mkdir(parents=True, exist_ok=True)
+        for d in SUBDIRS:
+            (proj.root / d).mkdir(exist_ok=True)
+        meta = {"name": name or proj.root.name, "schema_version": 1}
+        (proj.root / "project.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        proj._init_db()
+        return proj
+
+    @classmethod
+    def open(cls, root: str | Path) -> "Project":
+        proj = cls(root)
+        if not (proj.root / "project.json").exists():
+            raise FileNotFoundError(f"Not a Phloemetry project: {root}")
+        proj._init_db()
+        return proj
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_db(self) -> None:
+        with self._connect() as c:
+            c.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS images (
+                    sha1 TEXT PRIMARY KEY,
+                    path TEXT, width INTEGER, height INTEGER,
+                    calibration_json TEXT, updated_utc TEXT
+                );
+                CREATE TABLE IF NOT EXISTS results (
+                    sha1 TEXT PRIMARY KEY,
+                    result_path TEXT, n_tubes INTEGER, n_plates INTEGER,
+                    n_pores INTEGER, porosity REAL, created_utc TEXT
+                );
+                """
+            )
+
+    # ---- paths ---- #
+    def annotation_path(self, stem: str) -> Path:
+        return self.root / "annotations" / f"{stem}_result.json"
+
+    def results_dir(self, stem: str) -> Path:
+        return self.root / "results" / stem
+
+    # ---- calibration persistence ---- #
+    def save_calibration(self, sha1: str, image_path: str, width: int, height: int,
+                         calibration: Calibration) -> None:
+        import datetime as dt
+        with self._connect() as c:
+            c.execute(
+                "INSERT INTO images(sha1,path,width,height,calibration_json,updated_utc) "
+                "VALUES(?,?,?,?,?,?) ON CONFLICT(sha1) DO UPDATE SET "
+                "path=excluded.path,width=excluded.width,height=excluded.height,"
+                "calibration_json=excluded.calibration_json,updated_utc=excluded.updated_utc",
+                (sha1, image_path, width, height, calibration.model_dump_json(),
+                 dt.datetime.now(dt.timezone.utc).isoformat()),
+            )
+
+    def get_calibration(self, sha1: str) -> Optional[Calibration]:
+        with self._connect() as c:
+            row = c.execute("SELECT calibration_json FROM images WHERE sha1=?", (sha1,)).fetchone()
+        if row and row["calibration_json"]:
+            return Calibration.model_validate_json(row["calibration_json"])
+        return None
+
+    # ---- result persistence ---- #
+    def save_result(self, result: ImageAnalysisResult) -> Path:
+        import datetime as dt
+        stem = Path(result.image_path).stem
+        ann_path = self.annotation_path(stem)
+        ann_path.parent.mkdir(parents=True, exist_ok=True)
+        ann_path.write_text(result.model_dump_json(indent=2), encoding="utf-8")
+        total_plate = sum(pl.area_um2 for pl in result.plates)
+        porosity = (result.image_stats.total_pore_area_um2 / total_plate) if total_plate else 0.0
+        with self._connect() as c:
+            c.execute(
+                "INSERT INTO results(sha1,result_path,n_tubes,n_plates,n_pores,porosity,created_utc) "
+                "VALUES(?,?,?,?,?,?,?) ON CONFLICT(sha1) DO UPDATE SET "
+                "result_path=excluded.result_path,n_tubes=excluded.n_tubes,"
+                "n_plates=excluded.n_plates,n_pores=excluded.n_pores,"
+                "porosity=excluded.porosity,created_utc=excluded.created_utc",
+                (result.image_sha1 or stem, str(ann_path), len(result.tubes),
+                 len(result.plates), result.image_stats.count, porosity,
+                 dt.datetime.now(dt.timezone.utc).isoformat()),
+            )
+        return ann_path
+
+    def load_result(self, stem: str) -> Optional[ImageAnalysisResult]:
+        p = self.annotation_path(stem)
+        if p.exists():
+            return ImageAnalysisResult.model_validate_json(p.read_text(encoding="utf-8"))
+        return None
+
+    def all_results(self) -> list[ImageAnalysisResult]:
+        out = []
+        for p in sorted((self.root / "annotations").glob("*_result.json")):
+            out.append(ImageAnalysisResult.model_validate_json(p.read_text(encoding="utf-8")))
+        return out
