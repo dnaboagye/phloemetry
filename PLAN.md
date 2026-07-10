@@ -1,0 +1,73 @@
+# Running plan & roadmap
+
+Living document. Checkboxes reflect current state; update as work lands.
+
+## Decisions locked (from kickoff)
+- **Stack:** Python + PySide6 (Qt), OpenCV + scikit-image, pydantic/SQLite/JSON,
+  PyTorch→ONNX for Phase 3, PyInstaller for packaging.
+- **Scale bar (Phase 1):** manual draw + type value; **plus** automatic
+  metadata calibration (FEI/OME/ImageJ) since the sample data carries it.
+- **Multiple tubes/plates per image:** supported.
+- **Labeled data:** some exists → ground-truth schema designed now; model in Phase 3.
+
+## Environment notes
+- Sample data are FEI Helios TIFFs: pixel size in `FEI_HELIOS` tag (~0.0193 µm/px),
+  with a ~140 px instrument databar auto-detected and excluded.
+- Keep the project in a **colon-free folder** (venv/PyInstaller reject `:`).
+
+---
+
+## Phase 1 — Classical pipeline + UI + export ✅ (complete)
+- [x] Repo scaffold, packaging metadata, MIT license, `.gitignore`.
+- [x] Unit handling + calibration (scale bar / metadata / manual) with uncertainty.
+- [x] Image I/O: TIFF/PNG/JPG/BMP, FEI/OME/ImageJ calibration, databar detection.
+- [x] Preprocessing: background flatten, NL-means denoise, CLAHE.
+- [x] Segmentation: tissue/filled/holes; multi-tube components.
+- [x] Pore extraction: closing, speck removal, watershed split.
+- [x] Measurement: regionprops area (pixel-count) + Crofton perimeter, eq. diameter.
+- [x] Stats + porosity; edge-touching exclusion.
+- [x] Swappable strategy interface (classical now, model stub).
+- [x] Overlay rendering; CSV/Excel/JSON/annotated-PNG/HTML-report export.
+- [x] Batch CLI + aggregated summary.
+- [x] Project store (SQLite index + per-image calibration + result sidecars).
+- [x] PySide6 GUI: canvas (zoom/pan), calibration/params/results panels,
+      analysis, overlays, correction tools (add/delete/exclude pore, redraw
+      tube/plate), save-to-project, single + batch export.
+- [x] Tests: 38 passing (units, calibration, measurement, stats, pipeline,
+      export, databar, project, COCO). Validated on real FEI TIFFs.
+
+### Phase 1 follow-ups (nice-to-have, non-blocking)
+- [ ] Run analysis on a `QThread` so very large images don't block the UI.
+- [ ] Contrast-polarity option (plate-face-darker images) + per-plate pore
+      re-detection tuning; expose more preprocessing controls in the UI.
+- [ ] Undo/redo stack for manual edits.
+- [ ] Scale-bar auto-detect (locate bar + OCR label) as an assist over manual.
+
+## Phase 2 — Annotation & training-data pipeline
+- [ ] "Ground truth" export action in the GUI (COCO + rasterized masks to
+      `masks/`), with include/exclude and train/val split.
+- [ ] Import existing labeled data (the user's current annotations) into the
+      project schema.
+- [ ] Annotation QC view: list verified vs auto items; per-image completeness.
+- [ ] Dataset stats (pore size distribution, class balance).
+
+## Phase 3 — Trainable model (swappable with classical)
+- [ ] Pore instance model (Cellpose fine-tune or U-Net + watershed); plate/tube
+      semantic model.
+- [ ] Training scripts (PyTorch) reading `ground_truth/` + `masks/`.
+- [ ] Export to ONNX; `ModelStrategy` runs via ONNX Runtime (offline).
+- [ ] `models/model_card.json` (metrics, training set hash, params).
+- [ ] Benchmark model vs classical on held-out annotations.
+
+## Phase 4 — Packaging
+- [ ] PyInstaller build green on Windows and macOS (spec already in `packaging/`).
+- [ ] macOS: per-arch `.dmg` (Apple Silicon + Intel), codesign + notarize.
+- [ ] Windows: Inno Setup `PhloemetrySetup.exe` (+ optional code signing).
+- [ ] CI matrix producing signed artifacts; smoke-test on clean VMs.
+
+---
+
+## Milestone commits
+- `Phase 1 core: …` — headless analysis core + CLI + tests.
+- `Phase 1 GUI: …` — PySide6 app + correction tools.
+- `Docs + packaging: …` — algorithms/architecture/schema/packaging + build specs.
