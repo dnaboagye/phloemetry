@@ -59,15 +59,31 @@ pip install -e ".[gui,dev]"
 
 ## Run
 
-**GUI**
+**Easiest (macOS):** double-click **`Phloemetry.command`** in the project folder.
+It sets up the environment on first run and launches the app.
+
+**GUI (Terminal):**
 
 ```bash
 phloemetry-gui                        # or: python -m phloemetry.ui.app
 ```
 
-Open an image → calibrate (metadata / scale bar / manual) → **Analyze** →
-review overlays → correct with the toolbar tools → **Save to project** and/or
-**Export results**.
+### Recommended workflow (tube-driven)
+
+1. **Open** an image and **calibrate** (metadata is read automatically for FEI/
+   OME/ImageJ files; otherwise use the **Scale bar** tool or type µm/px).
+2. **Draw the sieve tube** with your preferred tool — **Magnetic lasso** (snaps to
+   the cell wall), **Freehand**, **Polygon**, or **Ellipse**. On finishing, a
+   popup asks what it is → **"Set as sieve tube (detect pores inside)"**. The app
+   fills in the pores within your outline and estimates the plate.
+3. **Correct**: **Delete pore** / **Toggle exclude** by clicking; draw more shapes
+   to **Add as pore**, **Set as sieve plate**, or **Exclude pores inside a region**.
+   Every edit is saved as ground truth.
+4. **Save to project** and/or **Export results**.
+
+There is also a zero-click **Analyze** button (auto first pass) — useful as a
+starting point, but the tube-driven path above is more reliable on cluttered
+fields. One central tube is assumed per image.
 
 **CLI / batch**
 

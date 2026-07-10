@@ -115,6 +115,8 @@ class PoreParams(BaseModel):
         description="Reject blobs smaller than this (noise floor).")
     max_area_um2: Optional[float] = Field(default=None,
         description="Reject blobs larger than this (merged regions), None = no cap.")
+    max_diameter_um: float = Field(default=3.0, gt=0,
+        description="Approx. largest pore diameter; sizes the dark-blob detector.")
     exclude_edge: bool = True
     min_solidity: float = Field(default=0.0, ge=0.0, le=1.0)
     watershed: bool = Field(default=True,
@@ -127,6 +129,8 @@ class SegmentationParams(BaseModel):
     detect_databar: bool = True
     min_plate_area_um2: float = Field(default=1.0, ge=0.0)
     min_tube_area_um2: float = Field(default=1.0, ge=0.0)
+    single_tube: bool = Field(default=True,
+        description="Keep only the one central sieve tube (the pore-bearing cell).")
 
 
 class AnalysisParams(BaseModel):

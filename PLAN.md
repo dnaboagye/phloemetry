@@ -36,11 +36,19 @@ Living document. Checkboxes reflect current state; update as work lands.
 - [x] Tests: 38 passing (units, calibration, measurement, stats, pipeline,
       export, databar, project, COCO). Validated on real FEI TIFFs.
 
-### Phase 1 follow-ups (nice-to-have, non-blocking)
-- [ ] Run analysis on a `QThread` so very large images don't block the UI.
-- [ ] Contrast-polarity option (plate-face-darker images) + per-plate pore
-      re-detection tuning; expose more preprocessing controls in the UI.
+### Phase 1 follow-ups
+- [x] Single central tube per image (assumption locked in).
+- [x] Dark-blob (black-tophat) pore detector robust to plate/lumen tone.
+- [x] Tube-driven workflow: draw tube → detect pores inside → correct.
+- [x] Drawing tools: polygon, freehand, ellipse, **magnetic lasso** (livewire).
+- [x] Post-draw popup: Set tube / Set plate / Add pore / Exclude inside.
+- [x] Thicker sieve-tube outline; double-click `.command` launcher.
+- [ ] Run analysis/detection on a `QThread` so large images don't block the UI.
+- [ ] Improve very-dark / dense-pore recall (currently under-detected in the
+      darkest plate areas) — main driver for the Phase 3 model.
 - [ ] Undo/redo stack for manual edits.
+- [ ] Editable existing outlines (drag vertices) and snap-to-edge refine
+      (active contour) for any drawn region.
 - [ ] Scale-bar auto-detect (locate bar + OCR label) as an assist over manual.
 
 ## Phase 2 — Annotation & training-data pipeline

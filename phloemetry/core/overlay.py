@@ -50,20 +50,24 @@ def render_overlay(
     scale = max(canvas.shape[0], canvas.shape[1]) / 1500.0
     font_scale = max(0.4, 0.5 * scale)
     lab_th = max(1, int(round(thickness * 0.6)))
+    # Scale line widths with image size so outlines stay visible on large images.
+    tube_w = max(4, int(round(thickness * 2.5 * scale)))   # tube deliberately thickest
+    plate_w = max(2, int(round(thickness * scale)))
+    pore_w = max(1, int(round(thickness * 0.8 * scale)))
 
     if show_tubes:
         for t in result.tubes:
             if len(t.polygon) >= 3:
-                cv2.polylines(canvas, [_poly(t.polygon)], True, COLOR_TUBE, thickness + 1)
+                cv2.polylines(canvas, [_poly(t.polygon)], True, COLOR_TUBE, tube_w)
     if show_plates:
         for p in result.plates:
             if len(p.polygon) >= 3:
-                cv2.polylines(canvas, [_poly(p.polygon)], True, COLOR_PLATE, thickness)
+                cv2.polylines(canvas, [_poly(p.polygon)], True, COLOR_PLATE, plate_w)
     if show_pores:
         for pore in result.pores:
             color = COLOR_PORE_EXCLUDED if pore.excluded else COLOR_PORE
             if len(pore.polygon) >= 3:
-                cv2.polylines(canvas, [_poly(pore.polygon)], True, color, max(1, thickness - 1))
+                cv2.polylines(canvas, [_poly(pore.polygon)], True, color, pore_w)
             if show_labels:
                 cx, cy = pore.centroid_px
                 cv2.putText(canvas, str(pore.id), (int(cx) + 2, int(cy) - 2),

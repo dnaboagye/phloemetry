@@ -17,12 +17,13 @@ from pathlib import Path
 import cv2
 import numpy as np
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction, QActionGroup
+from PySide6.QtGui import QAction, QActionGroup, QCursor
 from PySide6.QtWidgets import (
     QApplication,
     QDockWidget,
     QFileDialog,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QTabWidget,
     QToolBar,
@@ -34,9 +35,11 @@ from ..core import (
     analyze_array,
     calibration_from_scalebar,
     calibration_from_um_per_px,
+    detect_pores_in_region,
     export_all,
     export_batch,
     load_image,
+    rebuild_plate_stats,
 )
 from ..core import measure as measure_ops
 from ..core import stats as stats_ops
@@ -116,11 +119,12 @@ class MainWindow(QMainWindow):
         for label, tool in [
             ("View/Pan", Tool.VIEW),
             ("Scale bar", Tool.SCALEBAR),
-            ("Add pore", Tool.ADD_PORE),
             ("Delete pore", Tool.DELETE_PORE),
             ("Toggle exclude", Tool.EXCLUDE_PORE),
-            ("Draw tube", Tool.DRAW_TUBE),
-            ("Draw plate", Tool.DRAW_PLATE),
+            ("Draw: Polygon", Tool.DRAW_POLYGON),
+            ("Draw: Freehand", Tool.DRAW_FREEHAND),
+            ("Draw: Ellipse", Tool.DRAW_ELLIPSE),
+            ("Draw: Magnetic lasso", Tool.DRAW_MAGNETIC),
         ]:
             act = QAction(label, self, checkable=True)
             act.triggered.connect(lambda _=False, t=tool: self.canvas.set_tool(t))
@@ -160,8 +164,7 @@ class MainWindow(QMainWindow):
         self.canvas.scalebar_drawn.connect(self._on_scalebar_drawn)
         self.canvas.pore_delete_requested.connect(self._delete_pore)
         self.canvas.pore_toggle_requested.connect(self._toggle_pore)
-        self.canvas.pore_added.connect(self._add_pore)
-        self.canvas.region_drawn.connect(self._region_drawn)
+        self.canvas.region_completed.connect(self._on_region_completed)
         self.canvas.status.connect(lambda s: self.statusBar().showMessage(s))
 
     def _activate_tool(self, tool: Tool):
@@ -190,7 +193,8 @@ class MainWindow(QMainWindow):
         self.result = None
         self.calibration = None
         base = self.loaded.rgb if self.loaded.rgb is not None else self.loaded.gray
-        self.canvas.set_image(base)
+        # Feed the databar-free grayscale to the magnetic lasso's edge engine.
+        self.canvas.set_image(base, gray_for_livewire=self.loaded.analysis_gray())
         self.results_panel.set_result(None)
 
         # Prefer a previously saved project calibration, else embedded metadata.
@@ -286,54 +290,122 @@ class MainWindow(QMainWindow):
                 break
         self._recompute_and_refresh()
 
-    def _add_pore(self, polygon):
-        if not self._require_result():
+    def _ensure_result(self) -> bool:
+        """Make sure a result exists so regions can be drawn before 'Analyze'.
+
+        Requires an image and calibration; creates an empty result if needed so
+        the user can start by drawing the tube (the preferred workflow).
+        """
+        if self.loaded is None:
+            QMessageBox.information(self, "No image", "Open a micrograph first.")
+            return False
+        if self.calibration is None:
+            QMessageBox.information(self, "Not calibrated",
+                                   "Calibrate before drawing (scale bar / µm/px / metadata).")
+            return False
+        if self.result is None:
+            self.result = ImageAnalysisResult(
+                image_path=self.loaded.path, image_sha1=self.loaded.sha1,
+                image_width=self.loaded.width, image_height=self.loaded.height,
+                analysis_roi=self.loaded.analysis_roi,
+                calibration=self.calibration, params=self.params_panel.params())
+        return True
+
+    def _on_region_completed(self, polygon):
+        """After any drawing tool finishes, ask what the region represents."""
+        if not self._ensure_result() or len(polygon) < 3:
+            self._activate_tool(Tool.VIEW)
             return
+        menu = QMenu(self)
+        act_tube = menu.addAction("Set as sieve tube  (detect pores inside)")
+        act_plate = menu.addAction("Set as sieve plate")
+        act_pore = menu.addAction("Add as pore")
+        act_excl = menu.addAction("Exclude pores inside this region")
+        menu.addSeparator()
+        menu.addAction("Cancel")
+        chosen = menu.exec(QCursor.pos())
+        if chosen == act_tube:
+            self._set_tube(polygon, redetect=True)
+        elif chosen == act_plate:
+            self._set_plate(polygon)
+        elif chosen == act_pore:
+            self._add_pore_from_polygon(polygon)
+        elif chosen == act_excl:
+            self._exclude_inside(polygon)
+        self._activate_tool(Tool.VIEW)
+
+    def _measure_polygon(self, polygon):
         h, w = self.loaded.analysis_gray().shape
         mask = measure_ops.polygon_to_mask(polygon, (h, w))
-        meas = measure_ops.measure_mask(mask, self.calibration)
+        return measure_ops.measure_mask(mask, self.calibration)
+
+    def _set_tube(self, polygon, *, redetect: bool):
+        """Replace the single sieve tube; optionally auto-detect pores inside it."""
+        meas = self._measure_polygon(polygon)
         if meas is None:
             return
-        new_id = (max((p.id for p in self.result.pores), default=0) + 1)
-        plate_id = self._plate_containing(meas.centroid_px)
-        pore = PoreMeasurement(
+        self.result.tubes = [TubeMeasurement(
+            id=1, area_um2=meas.area_um2, perimeter_um=meas.perimeter_um,
+            equivalent_diameter_um=meas.equivalent_diameter_um,
+            centroid_px=meas.centroid_px, edge_touching=meas.edge_touching,
+            source=MeasurementSource.MANUAL, polygon=meas.polygon)]
+        if redetect:
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                pores, plate_poly = detect_pores_in_region(
+                    self.loaded.analysis_gray(), polygon, self.calibration,
+                    self.params_panel.params(), plate_id=1)
+            finally:
+                QApplication.restoreOverrideCursor()
+            self.result.pores = pores
+            plate_meas = self._measure_polygon(plate_poly) or meas
+            self.result.plates = [PlateMeasurement(
+                id=1, area_um2=plate_meas.area_um2, perimeter_um=plate_meas.perimeter_um,
+                centroid_px=plate_meas.centroid_px, source=MeasurementSource.AUTO,
+                tube_id=1, polygon=plate_meas.polygon)]
+            self.statusBar().showMessage(f"Tube set; detected {len(pores)} pore(s) inside.")
+        self._recompute_and_refresh()
+
+    def _set_plate(self, polygon):
+        meas = self._measure_polygon(polygon)
+        if meas is None:
+            return
+        self.result.plates = [PlateMeasurement(
+            id=1, area_um2=meas.area_um2, perimeter_um=meas.perimeter_um,
+            centroid_px=meas.centroid_px, source=MeasurementSource.MANUAL,
+            tube_id=1, polygon=meas.polygon)]
+        for p in self.result.pores:
+            p.plate_id = 1
+        self._recompute_and_refresh()
+
+    def _add_pore_from_polygon(self, polygon):
+        meas = self._measure_polygon(polygon)
+        if meas is None:
+            return
+        new_id = max((p.id for p in self.result.pores), default=0) + 1
+        plate_id = self._plate_containing(meas.centroid_px) or (
+            self.result.plates[0].id if self.result.plates else None)
+        self.result.pores.append(PoreMeasurement(
             id=new_id, area_um2=meas.area_um2, area_px=meas.area_px,
             perimeter_um=meas.perimeter_um,
             equivalent_diameter_um=meas.equivalent_diameter_um,
             centroid_px=meas.centroid_px, eccentricity=meas.eccentricity,
             solidity=meas.solidity, edge_touching=meas.edge_touching,
-            source=MeasurementSource.MANUAL, polygon=meas.polygon, plate_id=plate_id)
-        self.result.pores.append(pore)
-        if plate_id is not None:
-            for pl in self.result.plates:
-                if pl.id == plate_id:
-                    pl.pore_ids.append(new_id)
+            source=MeasurementSource.MANUAL, polygon=meas.polygon, plate_id=plate_id))
         self._recompute_and_refresh()
-        self._activate_tool(Tool.VIEW)
 
-    def _region_drawn(self, kind: str, polygon):
-        if not self._require_result():
-            return
-        h, w = self.loaded.analysis_gray().shape
-        mask = measure_ops.polygon_to_mask(polygon, (h, w))
-        meas = measure_ops.measure_mask(mask, self.calibration)
-        if meas is None:
-            return
-        if kind == "tube":
-            new_id = (max((t.id for t in self.result.tubes), default=0) + 1)
-            self.result.tubes.append(TubeMeasurement(
-                id=new_id, area_um2=meas.area_um2, perimeter_um=meas.perimeter_um,
-                equivalent_diameter_um=meas.equivalent_diameter_um,
-                centroid_px=meas.centroid_px, edge_touching=meas.edge_touching,
-                source=MeasurementSource.MANUAL, polygon=meas.polygon))
-        else:
-            new_id = (max((pl.id for pl in self.result.plates), default=0) + 1)
-            self.result.plates.append(PlateMeasurement(
-                id=new_id, area_um2=meas.area_um2, perimeter_um=meas.perimeter_um,
-                centroid_px=meas.centroid_px, source=MeasurementSource.MANUAL,
-                polygon=meas.polygon))
+    def _exclude_inside(self, polygon):
+        contour = np.array([[int(x), int(y)] for x, y in polygon], dtype=np.int32)
+        n = 0
+        for p in self.result.pores:
+            if cv2.pointPolygonTest(contour, (float(p.centroid_px[0]), float(p.centroid_px[1])), False) >= 0:
+                p.excluded = True
+                p.exclude_reason = "manually excluded (region)"
+                if p.source == MeasurementSource.AUTO:
+                    p.source = MeasurementSource.CORRECTED
+                n += 1
+        self.statusBar().showMessage(f"Excluded {n} pore(s) inside the region.")
         self._recompute_and_refresh()
-        self._activate_tool(Tool.VIEW)
 
     def _plate_containing(self, point) -> int | None:
         for pl in self.result.plates:

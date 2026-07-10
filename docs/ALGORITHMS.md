@@ -66,39 +66,51 @@ Applied in order, each toggleable and recorded:
 3. **Local contrast** — CLAHE with clip limit and tile grid, to normalize
    contrast across regions of differing brightness (charging, gradients).
 
-## 3. Segmentation (classical strategy)
+## 3. Detection
 
-Model of an *en-face* sieve-plate micrograph: the plate wall images as connected
-**bright** tissue and the sieve pores are **holes** through it.
+Domain model (confirmed from reference imagery): each micrograph frames **one
+central sieve tube** — a cell whose bright wall ring encloses a darker lumen —
+identified by its **sieve plate**, the region bearing the dark sieve **pores**.
+Pores are **dark holes**, but their surround varies (mid-gray plate on some
+images, already-dark lumen on others), so a single global threshold is unreliable.
 
-```
-tissue  = Otsu(preprocessed) > threshold        # bright wall material
-tissue  = morphological open then close         # remove speckle, close pinholes (~0.1 µm)
-filled  = fill_holes(tissue)                     # solid plate/cell region
-pores   = filled AND NOT tissue                  # exactly the enclosed holes
-```
+### 3.1 Pores — dark-blob detector
+Two conditions must both hold (this rejects the mid-gray wall/lumen shoulders a
+black-tophat alone would flag):
 
-- **Sieve tube** cross-sections are the connected components of `filled` above
-  `min_tube_area_um2` (supports several per image), sorted largest-first.
-- **Sieve plate** for each tube defaults to that filled region (in en-face view
-  the cell outline bounds the plate). The user can redraw it when the two differ.
-- **Pores** for a plate are `pores ∩ plate`.
+- **Local darkness**: strong **black-tophat** response with a structuring element
+  sized to `max_diameter_um` (dark relative to a pore-sized neighbourhood).
+- **Absolute darkness**: the pixel is in the dark class of a global Otsu split.
 
-> Contrast-polarity note: this assumes raised wall is bright (typical secondary-
-> electron topography). On images where the plate face is *darker* than the
-> surrounding walls the classical pass still localizes pores well but may label
-> the plate region loosely; this is exactly what the manual-correction step and
-> the future trained model address. See the roadmap.
+Candidates are then instance-split (§4) and **shape-filtered**: dropped if too
+small (`min_area_um2`), implausibly large, or not compact (`solidity < 0.6`).
+
+### 3.2 Two ways to get the tube region
+- **Tube-driven (recommended, most reliable):** the user draws the sieve-tube
+  outline (freehand / magnetic lasso / polygon / ellipse) and the app detects
+  pores *inside* it. Detecting within a known plate region is far more robust than
+  guessing which cell is the tube. The plate defaults to the convex hull of the
+  detected pores; both are editable.
+- **Auto (zero-click first pass):** pores are detected everywhere, grouped into
+  fields by dilation, and the field scored highest by pore area **biased toward
+  the image centre** (the *central* tube) is selected. Its enclosing bright-wall
+  cell becomes the tube if it is a clean, non-border cell; otherwise a dilated
+  convex hull of the pore field is used. The auto pass is a starting point — on
+  cluttered fields it may mis-pick, which is why the tube-driven path exists.
+
+> Honest limitation: very dark, densely packed pores in the darkest part of a
+> plate can be under-detected (low local contrast), and neighbouring non-pore dark
+> features can be over-detected. This semantic gap is precisely what the Phase 3
+> trained model addresses; until then, manual correction closes it.
 
 ## 4. Pore instance extraction
 
-From the candidate hole mask for one plate:
+From the dark-blob mask for a region:
 1. **Close broken rims** with an elliptical element of radius `close_um`.
 2. **Drop specks** below `min_area_um2` (noise floor) before splitting.
 3. **Split touching pores** (if `watershed`): Euclidean distance transform →
    local-maxima seeds (min separation ≈ radius of the smallest allowed pore) →
-   watershed on the inverted distance, constrained to the mask. This counts
-   adjacent pores individually instead of merging them.
+   watershed on the inverted distance, constrained to the mask.
 
 The output is an integer **label image**; re-filtering does not require
 re-segmentation.

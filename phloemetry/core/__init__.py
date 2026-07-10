@@ -29,6 +29,7 @@ from .imageio import LoadedImage, load_image
 from .overlay import render_overlay, save_overlay_png
 from .pipeline import UncalibratedError, analyze_array, analyze_file
 from .project import Project
+from .regions import detect_pores_in_region, rebuild_plate_stats
 from .schema import (
     AnalysisParams,
     Calibration,
@@ -51,6 +52,7 @@ __all__ = [
     "render_overlay", "save_overlay_png",
     "export_all", "export_batch", "export_excel", "export_report_html",
     "aggregate_batch", "read_result_json", "write_result_json",
+    "detect_pores_in_region", "rebuild_plate_stats",
     "Project",
     "AnalysisParams", "Calibration", "CalibrationSource", "DetectionStrategyName",
     "ImageAnalysisResult", "PlateMeasurement", "PoreMeasurement",

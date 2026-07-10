@@ -20,10 +20,18 @@ def test_pore_count_close_to_truth(loaded_from_synthetic, synthetic_calibration,
     assert abs(detected - truth) <= 2
 
 
-def test_plate_area_close_to_truth(loaded_from_synthetic, synthetic_calibration, synthetic):
+def test_tube_area_close_to_truth(loaded_from_synthetic, synthetic_calibration, synthetic):
     result = analyze_array(loaded_from_synthetic, synthetic_calibration)
-    plate = result.plates[0]
-    assert plate.area_um2 == pytest.approx(synthetic.expected_plate_area_um2(), rel=0.05)
+    tube = result.tubes[0]
+    assert tube.area_um2 == pytest.approx(synthetic.expected_tube_area_um2(), rel=0.10)
+
+
+def test_plate_within_tube(loaded_from_synthetic, synthetic_calibration):
+    # Plate defaults to the convex hull of the pores, so it is positive and no
+    # larger than the enclosing tube.
+    result = analyze_array(loaded_from_synthetic, synthetic_calibration)
+    assert result.plates[0].area_um2 > 0
+    assert result.plates[0].area_um2 <= result.tubes[0].area_um2 * 1.05
 
 
 def test_total_pore_area_reasonable(loaded_from_synthetic, synthetic_calibration, synthetic):

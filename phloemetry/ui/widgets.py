@@ -120,6 +120,12 @@ class ParamsPanel(QWidget):
         self.min_area.setValue(0.02)
         form.addRow("Min pore area (µm²)", self.min_area)
 
+        self.max_diam = QDoubleSpinBox()
+        self.max_diam.setRange(0.1, 100.0)
+        self.max_diam.setDecimals(2)
+        self.max_diam.setValue(3.0)
+        form.addRow("Max pore diameter (µm)", self.max_diam)
+
         self.max_area = QDoubleSpinBox()
         self.max_area.setRange(0.0, 1e9)
         self.max_area.setDecimals(2)
@@ -149,6 +155,7 @@ class ParamsPanel(QWidget):
         p.strategy = DetectionStrategyName(self.strategy.currentText())
         p.pores.min_area_um2 = self.min_area.value()
         p.pores.max_area_um2 = self.max_area.value() or None
+        p.pores.max_diameter_um = self.max_diam.value()
         p.pores.exclude_edge = self.exclude_edge.isChecked()
         p.pores.watershed = self.watershed.isChecked()
         p.preprocessing.subtract_background = self.subtract_bg.isChecked()

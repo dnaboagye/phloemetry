@@ -1,10 +1,12 @@
 """Synthetic micrograph generator with exactly known ground-truth geometry.
 
-Used by the test suite to assert that measured areas/perimeters/counts match
-analytic values within tolerance, independent of any real image. A synthetic
-"plate" is a bright filled disk (the cell/plate/tube region) punctured by dark
-circular pores of known radius, optionally with an appended dark databar strip
-and additive noise / a shading gradient to exercise the preprocessing.
+Models the real morphology (see the reference imagery): one central sieve tube
+is a darker cell **lumen** enclosed by a **bright wall ring**, and the sieve
+**pores** are dark holes clustered inside it (the sieve plate). A dark databar is
+appended at the bottom, with additive noise and a shading gradient to exercise
+preprocessing.
+
+Used by the test suite to assert measured areas/counts against analytic values.
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+import cv2
 import numpy as np
 
 
@@ -29,13 +32,13 @@ class PoreSpec:
 class SyntheticPlate:
     gray: np.ndarray
     um_per_px: float
-    plate_center_um: tuple[float, float]
-    plate_radius_um: float
+    tube_center_um: tuple[float, float]
+    tube_radius_um: float
     pores: list[PoreSpec]
     databar_height: int
 
-    def expected_plate_area_um2(self) -> float:
-        return math.pi * self.plate_radius_um ** 2
+    def expected_tube_area_um2(self) -> float:
+        return math.pi * self.tube_radius_um ** 2
 
     def expected_total_pore_area_um2(self) -> float:
         return sum(p.area_um2() for p in self.pores)
@@ -43,11 +46,12 @@ class SyntheticPlate:
 
 def make_synthetic_plate(
     um_per_px: float = 0.02,
-    field_um: tuple[float, float] = (24.0, 20.0),   # (width, height) of imaged field
-    plate_radius_um: float = 8.0,
+    field_um: tuple[float, float] = (24.0, 20.0),
+    tube_radius_um: float = 7.0,
+    wall_thickness_um: float = 0.8,
     pores: list[PoreSpec] | None = None,
     databar_um: float = 1.5,
-    noise_sigma: float = 4.0,
+    noise_sigma: float = 3.0,
     shading: bool = True,
     seed: int = 0,
 ) -> SyntheticPlate:
@@ -57,48 +61,47 @@ def make_synthetic_plate(
     databar_px = int(round(databar_um / um_per_px))
     h = h_img + databar_px
 
-    def to_px(v_um: float) -> float:
-        return v_um / um_per_px
+    def px(v_um: float) -> int:
+        return int(round(v_um / um_per_px))
+
+    cx_um, cy_um = field_um[0] / 2, field_um[1] / 2
+    pcx, pcy = px(cx_um), px(cy_um)
 
     if pores is None:
-        # Ring of well-separated pores plus a couple near the middle.
         pores = []
-        cx, cy = field_um[0] / 2, field_um[1] / 2
-        for k in range(8):
-            ang = 2 * math.pi * k / 8
-            pores.append(PoreSpec(cx + 4.0 * math.cos(ang),
-                                  cy + 4.0 * math.sin(ang), 0.6))
-        pores.append(PoreSpec(cx, cy, 0.8))
-        pores.append(PoreSpec(cx - 1.6, cy + 1.0, 0.5))
+        for k in range(9):
+            ang = 2 * math.pi * k / 9
+            pores.append(PoreSpec(cx_um + 3.2 * math.cos(ang),
+                                  cy_um + 3.2 * math.sin(ang), 0.6))
+        pores.append(PoreSpec(cx_um, cy_um, 0.7))
 
-    img = np.full((h, w), 18.0, dtype=np.float64)  # dark background
+    img = np.full((h, w), 95.0, dtype=np.float64)          # surrounding tissue (mid-gray)
 
-    # Bright plate disk.
+    # Central tube: dark lumen enclosed by a bright wall ring.
     yy, xx = np.mgrid[0:h_img, 0:w]
-    pcx, pcy = to_px(field_um[0] / 2), to_px(field_um[1] / 2)
-    disk = (xx - pcx) ** 2 + (yy - pcy) ** 2 <= to_px(plate_radius_um) ** 2
-    img[:h_img][disk] = 205.0
+    r2 = (xx - pcx) ** 2 + (yy - pcy) ** 2
+    r_in = px(tube_radius_um)
+    r_out = px(tube_radius_um + wall_thickness_um)
+    img[:h_img][r2 <= r_out ** 2] = 225.0                  # bright wall
+    img[:h_img][r2 <= r_in ** 2] = 70.0                    # dark lumen
 
-    # Dark pores punched through the plate.
+    # Dark sieve pores punched into the lumen.
     for p in pores:
-        m = (xx - to_px(p.cx_um)) ** 2 + (yy - to_px(p.cy_um)) ** 2 <= to_px(p.radius_um) ** 2
-        img[:h_img][m] = 12.0
+        m = (xx - px(p.cx_um)) ** 2 + (yy - px(p.cy_um)) ** 2 <= px(p.radius_um) ** 2
+        img[:h_img][m] = 14.0
 
-    if shading:  # gentle diagonal illumination gradient
-        grad = np.linspace(-15, 15, w)[None, :] + np.linspace(-10, 10, h_img)[:, None]
+    if shading:
+        grad = np.linspace(-12, 12, w)[None, :] + np.linspace(-8, 8, h_img)[:, None]
         img[:h_img] += grad
-
     if noise_sigma > 0:
         img += rng.normal(0, noise_sigma, size=img.shape)
 
-    # Databar: black strip with a few bright "text"/scalebar pixels.
     if databar_px > 0:
         img[h_img:] = 0.0
-        img[h_img + databar_px // 2, 10:10 + int(to_px(5.0))] = 255.0  # a 5 µm "scale bar"
+        img[h_img + databar_px // 2, 10:10 + px(5.0)] = 255.0   # a 5 µm "scale bar"
 
     gray = np.clip(img, 0, 255).astype(np.uint8)
     return SyntheticPlate(
-        gray=gray, um_per_px=um_per_px,
-        plate_center_um=(field_um[0] / 2, field_um[1] / 2),
-        plate_radius_um=plate_radius_um, pores=pores, databar_height=databar_px,
+        gray=gray, um_per_px=um_per_px, tube_center_um=(cx_um, cy_um),
+        tube_radius_um=tube_radius_um, pores=pores, databar_height=databar_px,
     )
