@@ -185,8 +185,8 @@ class MainWindow(QMainWindow):
             ("Delete pore — click a pore to remove", Tool.DELETE_PORE, "delete"),
             ("Exclude pore — click to include/exclude", Tool.EXCLUDE_PORE, "exclude"),
             ("Add pore (magic wand) — click a hole", Tool.ADD_PORE_WAND, "brush"),
-            ("Adjust tube — trace the outline", Tool.ADJUST_TUBE, "polygon"),
-            ("Adjust plate — trace the outline", Tool.ADJUST_PLATE, "lasso"),
+            ("Adjust tube — click a polygon around the tube", Tool.ADJUST_TUBE, "polygon"),
+            ("Adjust plate — click a polygon around the plate", Tool.ADJUST_PLATE, "ellipse"),
         ]
         for tip, tool, icon in specs:
             act = QAction(tool_icon(icon), tip, self, checkable=True)

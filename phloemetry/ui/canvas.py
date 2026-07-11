@@ -76,9 +76,10 @@ _MAGNETIC_TOOLS = None  # set after class body
 
 
 _DRAW_TOOLS = {Tool.DRAW_POLYGON, Tool.DRAW_FREEHAND, Tool.DRAW_ELLIPSE, Tool.DRAW_MAGNETIC}
-# Magnetic-lasso tracing is shared by the freehand magnetic tool and the
-# adjust-tube / adjust-plate tools (which set the region role directly).
-_MAGNETIC_TOOLS = {Tool.DRAW_MAGNETIC, Tool.ADJUST_TUBE, Tool.ADJUST_PLATE}
+_MAGNETIC_TOOLS = {Tool.DRAW_MAGNETIC}
+# Polygon (click-vertices, double-click to close) is used by the polygon tool and
+# the adjust-tube / adjust-plate tools (which set the region role directly).
+_POLYGON_TOOLS = {Tool.DRAW_POLYGON, Tool.ADJUST_TUBE, Tool.ADJUST_PLATE}
 
 
 def _numpy_to_qpixmap(arr: np.ndarray) -> QPixmap:
@@ -307,7 +308,7 @@ class MicrographCanvas(QGraphicsView):
         if self.tool == Tool.ADD_PORE_WAND:
             self.pore_wand_requested.emit(pos.x(), pos.y())
             return
-        if self.tool == Tool.DRAW_POLYGON:
+        if self.tool in _POLYGON_TOOLS:
             self._poly_points.append(pos)
             self._refresh_temp_polygon(self._poly_points)
             return
@@ -364,7 +365,7 @@ class MicrographCanvas(QGraphicsView):
         return super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event):
-        if self.tool == Tool.DRAW_POLYGON:
+        if self.tool in _POLYGON_TOOLS:
             self._finish_current_polygon()
             return
         if self.tool in _MAGNETIC_TOOLS:
@@ -516,8 +517,8 @@ _HINTS = {
     Tool.DELETE_PORE: "Delete pore: click a pore to remove it.",
     Tool.EXCLUDE_PORE: "Toggle exclude: click a pore to include/exclude it.",
     Tool.ADD_PORE_WAND: "Add pore (magic wand): click a dark hole to add it.",
-    Tool.ADJUST_TUBE: "Adjust tube: trace the tube outline (double-click to close).",
-    Tool.ADJUST_PLATE: "Adjust plate: trace the plate outline (double-click to close).",
+    Tool.ADJUST_TUBE: "Adjust tube: click vertices around the tube, double-click to close.",
+    Tool.ADJUST_PLATE: "Adjust plate: click vertices around the plate, double-click to close.",
     Tool.DRAW_POLYGON: "Polygon: click vertices, double-click to finish.",
     Tool.DRAW_FREEHAND: "Paintbrush: press and drag to trace, release to finish.",
     Tool.DRAW_ELLIPSE: "Ellipse: drag a box.",
