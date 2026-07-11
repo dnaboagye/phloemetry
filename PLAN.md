@@ -62,12 +62,16 @@ Living document. Checkboxes reflect current state; update as work lands.
 - [ ] Scale-bar auto-detect (locate bar + OCR label) as an assist over manual.
 
 ## Phase 2 — Annotation & training-data pipeline
-- [ ] "Ground truth" export action in the GUI (COCO + rasterized masks to
-      `masks/`), with include/exclude and train/val split.
-- [ ] Import existing labeled data (the user's current annotations) into the
-      project schema.
-- [ ] Annotation QC view: list verified vs auto items; per-image completeness.
-- [ ] Dataset stats (pore size distribution, class balance).
+- [x] Training-dataset export (`core/dataset.py`): COCO instances + rasterized
+      masks (uint16 pore instances, binary pore/plate/tube) + deterministic
+      train/val split + `dataset_stats.json`, from accumulated annotations.
+- [x] GUI: "Analyze folder into project…" (accumulate annotations) and
+      "Export training dataset…". CLI: `phloemetry annotate` and `phloemetry dataset`.
+- [x] `Project.export_training_dataset` + `load_results_from_dir` (consume a
+      plain annotations folder). Existing `*_result.json` annotations reused
+      directly (no separate import needed — they are already the project schema).
+- [x] Dataset stats (pore size distribution, per-image counts, calibration mix). +4 tests.
+- [ ] Annotation QC view in the GUI: list verified vs auto items; per-image completeness.
 
 ## Phase 3 — Trainable model (swappable with classical)
 - [ ] Pore instance model (Cellpose fine-tune or U-Net + watershed); plate/tube

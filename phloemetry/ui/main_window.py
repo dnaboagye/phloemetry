@@ -117,6 +117,9 @@ class MainWindow(QMainWindow):
         self._act("Open/attach project…", filemenu, self.open_project)
         self._act("Save to project", filemenu, self.save_to_project, "Ctrl+S")
         filemenu.addSeparator()
+        self._act("Analyze folder into project…", filemenu, self.annotate_into_project)
+        self._act("Export training dataset…", filemenu, self.export_training_data)
+        filemenu.addSeparator()
         self._act("Export results…", filemenu, self.export_results, "Ctrl+E")
         filemenu.addSeparator()
         self._act("Quit", filemenu, self.close, "Ctrl+Q")
@@ -655,3 +658,68 @@ class MainWindow(QMainWindow):
         if failures:
             summary += "\n\nSkipped/failed:\n" + "\n".join(failures[:15])
         QMessageBox.information(self, "Batch complete", summary)
+
+    # ------------------------------------------------------------------ #
+    # Phase 2: training-data pipeline
+    # ------------------------------------------------------------------ #
+    def annotate_into_project(self):
+        """Analyze a folder and save each result as a reviewable project annotation."""
+        folder = QFileDialog.getExistingDirectory(self, "Folder of micrographs to annotate")
+        if not folder:
+            return
+        if self.project is None:
+            self.open_project()
+            if self.project is None:
+                return
+        override = self.calibration if (self.calibration and
+                   self.calibration.source in (CalibrationSource.MANUAL_ENTRY,
+                                               CalibrationSource.MANUAL_SCALEBAR)) else None
+        files = [f for f in sorted(Path(folder).iterdir())
+                 if f.suffix.lower() in SUPPORTED_SUFFIXES]
+        n, failures = 0, []
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            for f in files:
+                try:
+                    r = analyze_file(f, calibration=override)
+                    img = load_image(f)
+                    self.project.save_calibration(img.sha1, str(f), img.width, img.height,
+                                                  r.calibration)
+                    self.project.save_result(r)
+                    n += 1
+                except Exception as e:
+                    failures.append(f"{f.name}: {e}")
+        finally:
+            QApplication.restoreOverrideCursor()
+        msg = (f"Saved {n}/{len(files)} annotation(s) to the project.\n\n"
+               "Open each image to review and correct the detection (edits are saved as "
+               "ground truth), then use 'Export training dataset…'.")
+        if failures:
+            msg += "\n\nFailed:\n" + "\n".join(failures[:12])
+        QMessageBox.information(self, "Annotations saved", msg)
+
+    def export_training_data(self):
+        """Export all accumulated project annotations as an ML training dataset."""
+        if self.result is not None and self.loaded is not None and self.project is not None:
+            self.save_to_project()   # include the current image's latest edits
+        if self.project is None:
+            self.open_project()
+            if self.project is None:
+                return
+        out = QFileDialog.getExistingDirectory(self, "Training-dataset output folder")
+        if not out:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            summary = self.project.export_training_dataset(out)
+        except Exception as e:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.critical(self, "Export failed", f"{type(e).__name__}: {e}")
+            return
+        QApplication.restoreOverrideCursor()
+        msg = (f"Exported {summary['n_images']} image(s) "
+               f"({summary['n_train']} train / {summary['n_val']} val), "
+               f"{summary['n_pores']} pore(s).\n\nDataset: {summary['out_dir']}")
+        if summary["warnings"]:
+            msg += "\n\n" + "\n".join(summary["warnings"][:8])
+        QMessageBox.information(self, "Training dataset exported", msg)

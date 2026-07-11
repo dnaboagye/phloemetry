@@ -129,3 +129,12 @@ class Project:
         for p in sorted((self.root / "annotations").glob("*_result.json")):
             out.append(ImageAnalysisResult.model_validate_json(p.read_text(encoding="utf-8")))
         return out
+
+    def export_training_dataset(self, out_dir=None, **kwargs) -> dict:
+        """Export all accumulated annotations as a training dataset.
+
+        Defaults to ``<project>/ground_truth/dataset`` when ``out_dir`` is None.
+        """
+        from .dataset import export_training_dataset
+        out_dir = out_dir or (self.root / "ground_truth" / "dataset")
+        return export_training_dataset(self.all_results(), out_dir, **kwargs)

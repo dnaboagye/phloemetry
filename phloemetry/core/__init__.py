@@ -25,6 +25,12 @@ from .export import (
     read_result_json,
     write_result_json,
 )
+from .dataset import (
+    dataset_stats,
+    export_training_dataset,
+    load_results_from_dir,
+    rasterize_result,
+)
 from .imageio import LoadedImage, load_image
 from .overlay import render_overlay, save_overlay_png
 from .pipeline import UncalibratedError, analyze_array, analyze_file
@@ -53,6 +59,7 @@ __all__ = [
     "export_all", "export_batch", "export_excel", "export_report_html",
     "aggregate_batch", "read_result_json", "write_result_json",
     "detect_pores_in_region", "rebuild_plate_stats",
+    "export_training_dataset", "dataset_stats", "rasterize_result", "load_results_from_dir",
     "Project",
     "AnalysisParams", "Calibration", "CalibrationSource", "DetectionStrategyName",
     "ImageAnalysisResult", "PlateMeasurement", "PoreMeasurement",

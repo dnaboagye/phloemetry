@@ -10,6 +10,8 @@ Examples
     phloemetry analyze "Sample Measurements" -o out/
     phloemetry analyze img.tif --um-per-px 0.0193 -o out/
     phloemetry info img.tif
+    phloemetry annotate "Training SEM Micrographs" --project my_project
+    phloemetry dataset my_project -o my_dataset
 """
 
 from __future__ import annotations
@@ -20,12 +22,15 @@ from pathlib import Path
 
 from .core import (
     AnalysisParams,
+    Project,
     UncalibratedError,
     analyze_file,
     calibration_from_um_per_px,
     export_all,
     export_batch,
+    export_training_dataset,
     load_image,
+    load_results_from_dir,
 )
 from .core.imageio import SUPPORTED_SUFFIXES
 from .version import __version__
@@ -90,6 +95,54 @@ def cmd_analyze(args) -> int:
     return 0
 
 
+def cmd_annotate(args) -> int:
+    """Analyze a folder and accumulate each result as a project annotation."""
+    root = Path(args.project)
+    proj = Project.open(root) if (root / "project.json").exists() else Project.create(root)
+    cal = calibration_from_um_per_px(args.um_per_px) if args.um_per_px else None
+    n = 0
+    for f in _iter_images(args.inputs):
+        try:
+            result = analyze_file(f, calibration=cal)
+        except UncalibratedError as e:
+            print(f"SKIP {f.name}: {e}", file=sys.stderr)
+            continue
+        except Exception as e:
+            print(f"FAIL {f.name}: {type(e).__name__}: {e}", file=sys.stderr)
+            continue
+        img = load_image(f)
+        proj.save_calibration(img.sha1, str(f), img.width, img.height, result.calibration)
+        proj.save_result(result)
+        n += 1
+        print(f"OK   {f.name}: {result.image_stats.count} pore(s)")
+    print(f"\nSaved {n} annotation(s) to {proj.root}. "
+          f"Review/correct in the GUI, then run 'phloemetry dataset {root}'.")
+    return 0 if n else 1
+
+
+def cmd_dataset(args) -> int:
+    """Export accumulated annotations as a training dataset."""
+    src = Path(args.source)
+    if (src / "project.json").exists():
+        results = Project.open(src).all_results()
+    elif (src / "annotations").exists():
+        results = load_results_from_dir(src / "annotations")
+    else:
+        results = load_results_from_dir(src)
+    if not results:
+        print(f"No annotations (*_result.json) found under {src}.", file=sys.stderr)
+        return 1
+    summary = export_training_dataset(
+        results, args.output, val_fraction=args.val,
+        include_excluded=args.include_excluded)
+    print(f"Dataset: {summary['n_images']} image(s) "
+          f"({summary['n_train']} train / {summary['n_val']} val), "
+          f"{summary['n_pores']} pore(s) -> {summary['out_dir']}")
+    for w in summary["warnings"][:10]:
+        print(f"  warn: {w}", file=sys.stderr)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="phloemetry",
                                 description="SEM sieve tube / sieve plate morphometry (batch).")
@@ -109,6 +162,23 @@ def build_parser() -> argparse.ArgumentParser:
     i = sub.add_parser("info", help="Print size, databar, and embedded calibration.")
     i.add_argument("inputs", nargs="+")
     i.set_defaults(func=cmd_info)
+
+    an = sub.add_parser("annotate",
+                        help="Analyze image(s)/folder(s) and save annotations into a project.")
+    an.add_argument("inputs", nargs="+", help="Image files and/or folders.")
+    an.add_argument("--project", required=True, help="Project directory (created if absent).")
+    an.add_argument("--um-per-px", type=float, default=None,
+                    help="Override calibration (µm/px). Default: read from metadata.")
+    an.set_defaults(func=cmd_annotate)
+
+    ds = sub.add_parser("dataset",
+                        help="Export a training dataset from a project or annotations folder.")
+    ds.add_argument("source", help="Project dir, or a folder containing *_result.json.")
+    ds.add_argument("-o", "--output", default="phloemetry_dataset", help="Output directory.")
+    ds.add_argument("--val", type=float, default=0.2, help="Validation fraction (0–1).")
+    ds.add_argument("--include-excluded", action="store_true",
+                    help="Also export edge/excluded pores.")
+    ds.set_defaults(func=cmd_dataset)
     return p
 
 
