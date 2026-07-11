@@ -1,17 +1,20 @@
 """Sieve-pore detection and instance extraction.
 
-Sieve pores are **dark holes** in the plate (confirmed from reference imagery).
-Their surrounding tone varies: on some micrographs the plate face is mid-gray,
-on others the pores sit inside an already-dark cell lumen. A global bright/dark
-threshold therefore fails on one morphology or the other.
+Sieve pores are **dark holes** in the plate. Two failure modes matter and pull in
+opposite directions:
 
-We instead detect pores with a **black-tophat** transform, which responds to dark
-structures *smaller than* a structuring element sized to the largest expected
-pore. This is robust to the local background tone, so the same detector works
-whether the plate is light or dark.
+* **Shadows vs. holes.** Soft surface shadows are shallow and gradual; true pores
+  are *deep* holes with steep rims. Detection is run permissively (so faint real
+  pores are not missed), then a **depth filter on the raw image** rejects the
+  shallow shadows without discarding faint-but-deep pores.
+* **Over-splitting vs. merging.** A single pore must not be cut into pieces, yet
+  genuinely merged pores must be separated. So watershed splitting is applied only
+  to blobs that are *oversized relative to the typical pore*, and uses h-maxima
+  seeding (which ignores shallow spurious peaks) to avoid over-cutting.
 
-The dark-blob mask is then turned into individual pore instances (closing broken
-rims, dropping specks, watershed-splitting touching pores).
+Detection runs on a local-contrast (CLAHE) image for sensitivity; the depth filter
+uses the original grayscale so absolute darkness — not amplified contrast — decides
+what is a real hole.
 """
 
 from __future__ import annotations
@@ -19,110 +22,225 @@ from __future__ import annotations
 import cv2
 import numpy as np
 from scipy import ndimage as ndi
-from skimage.feature import peak_local_max
 from skimage.filters import threshold_otsu
+from skimage.measure import regionprops
+from skimage.morphology import h_maxima
 from skimage.segmentation import watershed
 
 from .schema import Calibration, PoreParams
 
 
-def _radius_px(area_um2: float, cal: Calibration) -> float:
-    area_px = area_um2 / cal.area_um2_per_px2 if cal.area_um2_per_px2 > 0 else 0.0
-    return float(np.sqrt(max(area_px, 0.0) / np.pi))
+def _kernel(d_px: int) -> np.ndarray:
+    d_px = max(3, int(d_px))
+    if d_px % 2 == 0:
+        d_px += 1
+    return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (d_px, d_px))
 
 
-def detect_dark_blob_mask(gray: np.ndarray, region_mask: np.ndarray,
+def _max_pore_kernel_px(cal: Calibration, params: PoreParams) -> int:
+    return max(3, int(round(params.max_diameter_um * cal.px_per_um)))
+
+
+def detect_dark_blob_mask(clahe_gray: np.ndarray, region_mask: np.ndarray,
                           cal: Calibration, params: PoreParams) -> np.ndarray:
-    """Return a boolean mask of dark sieve-pores within ``region_mask``.
+    """Return a *permissive* boolean mask of candidate dark pores in the region.
 
-    Sieve pores are dark holes smaller than a plate feature, so a **black-tophat**
-    (dark relative to a pore-sized neighbourhood) localizes them regardless of
-    whether the plate face is light or dark. The response is AND-ed with an
-    absolute-darkness gate (dark class of a global Otsu split) to reject the
-    mid-gray wall/lumen shoulders a black-tophat alone would over-flag.
+    Two conditions must both hold:
+
+    * **Black-tophat** (dark relative to a pore-sized neighbourhood), thresholded
+      below Otsu so faint pores are retained.
+    * **Local-darkness gate** (adaptive threshold): the pixel is darker than its
+      local surround. This is essential on dense plates — it excludes the thin
+      *bright inter-pore mesh* so adjacent pores stay separate rather than bridging
+      into one blob, and being local it also catches pores in brighter plate
+      regions that a global threshold would miss.
+
+    Shadows admitted here are removed later by the raw-image depth filter.
     """
     region = region_mask.astype(bool)
     if not region.any():
-        return np.zeros(gray.shape, dtype=bool)
+        return np.zeros(clahe_gray.shape, dtype=bool)
 
-    d_px = max(3, int(round(params.max_diameter_um * cal.px_per_um)))
-    if d_px % 2 == 0:
-        d_px += 1
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (d_px, d_px))
-    blackhat = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, kernel)
+    d_px = _max_pore_kernel_px(cal, params)
+    kernel = _kernel(d_px)
+    blackhat = cv2.morphologyEx(clahe_gray, cv2.MORPH_BLACKHAT, kernel)
     vals = blackhat[region]
     if vals.max() == 0:
-        return np.zeros(gray.shape, dtype=bool)
+        return np.zeros(clahe_gray.shape, dtype=bool)
     try:
-        thr = max(float(threshold_otsu(vals)), 1.0)
+        otsu = float(threshold_otsu(vals))
     except ValueError:
-        thr = float(vals.mean() + vals.std())
+        otsu = float(vals.mean() + vals.std())
+    thr = max(1.0, 0.6 * otsu)          # permissive for recall of faint pores
+    bh_mask = blackhat > thr
 
-    dark_level, _ = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    is_dark = gray < dark_level
-    return (blackhat > thr) & is_dark & region
+    # Local-darkness gate: a window ~one pore wide so the thin bright inter-pore
+    # mesh sits above the local mean and separates adjacent pores (a wide window
+    # would average the mesh away and merge the whole plate into one blob).
+    block = max(7, d_px // 2)
+    if block % 2 == 0:
+        block += 1
+    local_dark = cv2.adaptiveThreshold(clahe_gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+                                       cv2.THRESH_BINARY_INV, block, 3) > 0
+    return bh_mask & local_dark & region
 
 
-def filter_by_shape(labels: np.ndarray, cal: Calibration, params: PoreParams) -> np.ndarray:
-    """Drop non-pore-like regions (outside the size range or not compact); relabel.
-
-    Uses the literature-based area bounds (from pore diameters) and a solidity
-    floor to remove streaky boundary artifacts and whole-cell holes.
-    """
-    from skimage.measure import regionprops
-
-    if labels.max() == 0:
-        return labels
-    lo_um2, hi_um2 = params.area_bounds_um2()
-    a2px = cal.area_um2_per_px2 if cal.area_um2_per_px2 > 0 else 1.0
-    min_area_px = lo_um2 / a2px
-    max_area_px = (hi_um2 * 1.5) / a2px    # slack above nominal max diameter
-    keep = np.zeros(labels.shape, dtype=np.int32)
-    nid = 0
-    for p in regionprops(labels):
-        if not (max(1.0, min_area_px) <= p.area <= max_area_px):
-            continue
-        if float(getattr(p, "solidity", 1.0) or 1.0) < params.min_solidity:
-            continue
-        nid += 1
-        keep[labels == p.label] = nid
-    return keep
+def _split_blob(blob: np.ndarray, typical_radius_px: float) -> np.ndarray:
+    """Split one oversized blob into pores via h-maxima–seeded watershed."""
+    dist = ndi.distance_transform_edt(blob)
+    sigma = max(1.0, 0.5 * typical_radius_px)
+    dist_s = ndi.gaussian_filter(dist, sigma=sigma)
+    # A valley between two pore centres must be at least ~half a typical radius
+    # deep to count as a separation; shallower dips do not split the pore.
+    h = max(1.0, 0.5 * typical_radius_px)
+    maxima = h_maxima(dist_s, h)
+    markers, n = ndi.label(maxima)
+    if n <= 1:
+        return blob.astype(np.int32)
+    return watershed(-dist_s, markers, mask=blob).astype(np.int32)
 
 
 def extract_pore_labels(pore_mask: np.ndarray, cal: Calibration, params: PoreParams) -> np.ndarray:
-    """Return an int32 label image of individual pores within ``pore_mask``."""
+    """Return an int32 label image of individual pores within ``pore_mask``.
+
+    Watershed splitting is applied only to blobs larger than
+    ``split_merge_factor`` × the typical (median) pore area, so ordinary pores are
+    never over-split.
+    """
     mask = pore_mask.astype(bool)
     if not mask.any():
         return np.zeros(mask.shape, dtype=np.int32)
 
-    # Close broken rims.
     if params.close_um > 0:
         r = max(1, int(round(params.close_um * cal.px_per_um)))
         k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
         mask = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_CLOSE, k).astype(bool)
 
-    # Drop specks below the noise floor.
     lo_um2, _ = params.area_bounds_um2()
-    min_area_px = lo_um2 / cal.area_um2_per_px2 if cal.area_um2_per_px2 > 0 else 0
-    if min_area_px > 0:
-        labels, n = ndi.label(mask)
-        if n:
-            sizes = ndi.sum(np.ones_like(labels), labels, index=np.arange(1, n + 1))
-            keep = np.isin(labels, 1 + np.where(sizes >= min_area_px)[0])
-            mask = keep
+    a2px = cal.area_um2_per_px2 if cal.area_um2_per_px2 > 0 else 1.0
+    min_area_px = lo_um2 / a2px
 
-    if not mask.any():
+    labels0, n = ndi.label(mask)
+    if n == 0:
         return np.zeros(mask.shape, dtype=np.int32)
+    areas = ndi.sum(np.ones_like(labels0), labels0, index=np.arange(1, n + 1))
 
-    if not params.watershed:
-        return ndi.label(mask)[0].astype(np.int32)
+    # Drop specks below the noise floor before deciding the typical size.
+    valid = np.where(areas >= min_area_px)[0] + 1
+    if len(valid) == 0:
+        return np.zeros(mask.shape, dtype=np.int32)
+    median_area = float(np.median(areas[valid - 1]))
+    typical_radius = float(np.sqrt(max(median_area, 1.0) / np.pi))
+    merge_thr = params.split_merge_factor * median_area
 
-    distance = ndi.distance_transform_edt(mask)
-    min_dist = max(2, int(round(_radius_px(max(lo_um2, 1e-9), cal))) or 2)
-    peaks = peak_local_max(distance, min_distance=min_dist, labels=mask)
-    if len(peaks) == 0:
-        return ndi.label(mask)[0].astype(np.int32)
-    peak_mask = np.zeros(mask.shape, dtype=bool)
-    peak_mask[tuple(peaks.T)] = True
-    markers, _ = ndi.label(peak_mask)
-    return watershed(-distance, markers, mask=mask).astype(np.int32)
+    # Assign all ordinary (not oversized) valid blobs in one vectorized pass via a
+    # label lookup table; only the few oversized blobs go through watershed.
+    lut = np.zeros(n + 1, dtype=np.int32)
+    split_labels = []
+    nid = 0
+    for lab in valid:
+        if params.watershed and areas[lab - 1] > merge_thr:
+            split_labels.append(int(lab))
+        else:
+            nid += 1
+            lut[lab] = nid
+    out = lut[labels0]
+
+    if split_labels:
+        slices = ndi.find_objects(labels0)
+        for lab in split_labels:
+            sl = slices[lab - 1]
+            blob = labels0[sl] == lab
+            sub = _split_blob(blob, typical_radius)
+            view = out[sl]
+            for s in np.unique(sub):
+                if s == 0:
+                    continue
+                nid += 1
+                view[sub == s] = nid
+    return out
+
+
+def segment_pores_in_region(clahe_gray: np.ndarray, raw_gray: np.ndarray,
+                            region_mask: np.ndarray, cal: Calibration,
+                            params: PoreParams) -> np.ndarray:
+    """Segment individual pores within a region — robust for dense plates.
+
+    One seed per pore is placed at an intensity **minimum** (h-minima, so shallow
+    noise dips are ignored); a watershed on the **intensity** surface then grows
+    each seed until it meets the bright inter-pore mesh, which becomes the pore
+    boundary. Finally each pore is the dark part of its basin. This separates
+    adjacent pores that a threshold would merge, without over-splitting single
+    pores. Results are filtered by size, compactness and depth.
+    """
+    from skimage.feature import peak_local_max
+
+    region = region_mask.astype(bool)
+    if not region.any():
+        return np.zeros(clahe_gray.shape, dtype=np.int32)
+
+    dark = detect_dark_blob_mask(clahe_gray, region, cal, params)
+    if not dark.any():
+        return np.zeros(clahe_gray.shape, dtype=np.int32)
+
+    # Estimate the typical pore radius (px) from the dark mask: the distance from a
+    # dark pixel to the nearest bright mesh peaks near the pore centre, so a high
+    # percentile of that distance is a good, self-calibrating pore radius.
+    dist_dark = ndi.distance_transform_edt(dark)
+    dvals = dist_dark[dark]
+    typ_r = max(2.0, float(np.percentile(dvals, 75))) if dvals.size else 2.0
+
+    # One seed per pore: intensity minima of a pore-scale–smoothed image, spaced at
+    # least ~one pore radius apart. This avoids both over-splitting (too many seeds)
+    # and merging (too few).
+    smoothed = ndi.gaussian_filter(clahe_gray.astype(np.float32), sigma=max(1.0, 0.6 * typ_r))
+    smoothed = np.where(region, smoothed, 255.0)
+    min_dist = max(2, int(round(typ_r)))
+    coords = peak_local_max(-smoothed, min_distance=min_dist, labels=region)
+    # Keep only seeds that sit on a genuine dark pore.
+    if len(coords):
+        keep = dark[coords[:, 0], coords[:, 1]]
+        coords = coords[keep]
+
+    if len(coords) == 0:
+        labels = ndi.label(dark)[0].astype(np.int32)
+    else:
+        seed_mask = np.zeros(clahe_gray.shape, dtype=bool)
+        seed_mask[coords[:, 0], coords[:, 1]] = True
+        markers, _ = ndi.label(seed_mask)
+        basins = watershed(smoothed, markers, mask=region)
+        labels = np.where(dark, basins, 0).astype(np.int32)
+
+    return filter_pores(labels, raw_gray, cal, params)
+
+
+def filter_pores(labels: np.ndarray, raw_gray: np.ndarray,
+                 cal: Calibration, params: PoreParams) -> np.ndarray:
+    """Keep pore-like regions (size, compactness, and **depth**); relabel.
+
+    ``depth`` is the local darkness of the region on the *raw* image (a black-tophat
+    at the max-pore scale): true holes are deep, soft shadows are shallow. This is
+    what distinguishes a real pore from a surface shadow.
+    """
+    if labels.max() == 0:
+        return labels
+    lo_um2, hi_um2 = params.area_bounds_um2()
+    a2px = cal.area_um2_per_px2 if cal.area_um2_per_px2 > 0 else 1.0
+    min_area_px = lo_um2 / a2px
+    max_area_px = (hi_um2 * 1.5) / a2px
+
+    depth_map = cv2.morphologyEx(raw_gray, cv2.MORPH_BLACKHAT,
+                                 _kernel(_max_pore_kernel_px(cal, params)))
+
+    keep = np.zeros(labels.shape, dtype=np.int32)
+    nid = 0
+    for p in regionprops(labels, intensity_image=depth_map):
+        if not (max(1.0, min_area_px) <= p.area <= max_area_px):
+            continue
+        if float(getattr(p, "solidity", 1.0) or 1.0) < params.min_solidity:
+            continue
+        if float(p.intensity_mean) < params.min_depth:   # shallow → shadow
+            continue
+        nid += 1
+        keep[labels == p.label] = nid
+    return keep

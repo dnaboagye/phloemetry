@@ -111,33 +111,42 @@ class PreprocessingParams(BaseModel):
 
 
 class PoreParams(BaseModel):
-    # Sieve-pore size bounds. Literature equivalent diameters span ~0.1–15 µm
-    # across species (soybean ~0.4, bean ~1.5, squash ~6 µm); defaults cover the
-    # common woody/herbaceous range while rejecting noise and whole-cell holes.
-    min_diameter_um: float = Field(default=0.15, gt=0,
-        description="Smallest credible sieve-pore diameter (literature floor).")
-    max_diameter_um: float = Field(default=4.0, gt=0,
-        description="Largest expected sieve-pore diameter; sizes the dark-blob "
-                    "detector. Typical angiosperms ~0.4–2 µm; raise to ~10–15 for "
-                    "large-pored species (e.g. Cucurbita ~6 µm).")
-    min_area_um2: Optional[float] = Field(default=None,
-        description="Override min area (µm²). If None, derived from min_diameter_um.")
-    max_area_um2: Optional[float] = Field(default=None,
-        description="Override max area (µm²). If None, derived from max_diameter_um.")
+    # Sieve-pore size bounds expressed as **area** (the user-facing knobs).
+    # Literature equivalent diameters span ~0.1–15 µm across species (soybean ~0.4,
+    # bean ~1.5, squash ~6 µm); the area defaults cover the common range while
+    # rejecting noise and whole-cell holes.
+    min_area_um2: float = Field(default=0.02, ge=0.0,
+        description="Smallest counted pore area (µm²). Noise floor.")
+    max_area_um2: float = Field(default=12.0, gt=0,
+        description="Largest counted pore area (µm²) — also sizes the detector. "
+                    "≈3.9 µm diameter; raise for large-pored species.")
+    # Discrimination controls (added to separate true holes from shadows, and to
+    # avoid over-splitting single pores).
+    min_depth: float = Field(default=14.0, ge=0.0,
+        description="Minimum local darkness (0–255 gray levels) of a real pore vs "
+                    "its rim, on the raw image. Rejects soft surface shadows.")
+    split_merge_factor: float = Field(default=1.8, ge=1.0,
+        description="Only split a blob into multiple pores if it is larger than this "
+                    "× the typical (median) pore area. Higher = less splitting.")
     exclude_edge: bool = True
     min_solidity: float = Field(default=0.5, ge=0.0, le=1.0)
     watershed: bool = Field(default=True,
-        description="Split touching pores by distance-transform watershed.")
+        description="Split touching/merged pores by distance-transform watershed.")
     close_um: float = Field(default=0.05, ge=0.0,
         description="Morphological closing radius to bridge broken pore rims, µm.")
 
     def area_bounds_um2(self) -> tuple[float, float]:
-        """Effective (min, max) pore area in µm², from diameters or overrides."""
-        lo = self.min_area_um2 if self.min_area_um2 is not None \
-            else 3.14159265 * (self.min_diameter_um / 2.0) ** 2
-        hi = self.max_area_um2 if self.max_area_um2 is not None \
-            else 3.14159265 * (self.max_diameter_um / 2.0) ** 2
-        return float(lo), float(hi)
+        """Effective (min, max) pore area in µm²."""
+        return float(self.min_area_um2), float(self.max_area_um2)
+
+    @property
+    def max_diameter_um(self) -> float:
+        """Diameter of the largest pore, used to size the detector kernel."""
+        return 2.0 * (self.max_area_um2 / 3.14159265) ** 0.5
+
+    @property
+    def min_diameter_um(self) -> float:
+        return 2.0 * (self.min_area_um2 / 3.14159265) ** 0.5
 
 
 class SegmentationParams(BaseModel):

@@ -48,9 +48,7 @@ def detect_pores_in_region(
 
     pore_gray = preprocessing.pore_contrast_image(
         gray_roi, params.preprocessing.denoise_strength if params.preprocessing.denoise else 0.0)
-    blob = pore_ops.detect_dark_blob_mask(pore_gray, region_mask, cal, params.pores)
-    labels = pore_ops.extract_pore_labels(blob, cal, params.pores)
-    labels = pore_ops.filter_by_shape(labels, cal, params.pores)
+    labels = pore_ops.segment_pores_in_region(pore_gray, gray_roi, region_mask, cal, params.pores)
 
     pores: list[PoreMeasurement] = []
     pid = start_pore_id

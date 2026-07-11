@@ -64,10 +64,9 @@ class ClassicalStrategy(DetectionStrategy):
         pore_gray = preprocessing.pore_contrast_image(
             gray_roi, params.preprocessing.denoise_strength if params.preprocessing.denoise else 0.0)
         whole = np.ones(pore_gray.shape, dtype=bool)
-        blob = pore_ops.detect_dark_blob_mask(pore_gray, whole, cal, params.pores)
-        labels_all = pore_ops.filter_by_shape(
-            pore_ops.extract_pore_labels(blob, cal, params.pores), cal, params.pores)
-        pore_mask_all = labels_all > 0
+        # A rough pore-pixel mask is enough to locate the plate/tube by clustering
+        # (accurate per-pore segmentation happens later, inside the tube).
+        pore_mask_all = pore_ops.detect_dark_blob_mask(pore_gray, whole, cal, params.pores)
 
         # 2. The central sieve plate is the largest (centre-biased) pore field,
         #    with thick cell walls as barriers so the field cannot leak into a
@@ -80,10 +79,10 @@ class ClassicalStrategy(DetectionStrategy):
         if tube_mask is None or not tube_mask.any():
             return DetectionOutput(plates=[], tubes=[], preprocessed=pre)
 
-        # 3. Keep pores inside the tube; the plate is their convex hull.
-        pore_labels = pore_ops.filter_by_shape(
-            pore_ops.extract_pore_labels(pore_mask_all & tube_mask, cal, params.pores),
-            cal, params.pores)
+        # 3. Segment individual pores inside the tube (seed + intensity watershed,
+        #    robust for dense plates); the plate is their convex hull.
+        pore_labels = pore_ops.segment_pores_in_region(
+            pore_gray, gray_roi, tube_mask, cal, params.pores)
         plate_mask = segmentation.convex_hull_mask(pore_labels > 0) & tube_mask
         if not plate_mask.any():
             plate_mask = tube_mask

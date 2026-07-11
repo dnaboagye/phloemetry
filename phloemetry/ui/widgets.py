@@ -120,18 +120,27 @@ class ParamsPanel(QWidget):
         self.min_area.setValue(0.02)
         form.addRow("Min pore area (µm²)", self.min_area)
 
-        self.max_diam = QDoubleSpinBox()
-        self.max_diam.setRange(0.1, 100.0)
-        self.max_diam.setDecimals(2)
-        self.max_diam.setValue(3.0)
-        form.addRow("Max pore diameter (µm)", self.max_diam)
-
         self.max_area = QDoubleSpinBox()
-        self.max_area.setRange(0.0, 1e9)
+        self.max_area.setRange(0.01, 1e9)
         self.max_area.setDecimals(2)
-        self.max_area.setValue(0.0)
-        self.max_area.setSpecialValueText("none")
+        self.max_area.setValue(12.0)
         form.addRow("Max pore area (µm²)", self.max_area)
+
+        # Discrimination controls for the two hard cases.
+        self.min_depth = QDoubleSpinBox()
+        self.min_depth.setRange(0.0, 255.0)
+        self.min_depth.setDecimals(0)
+        self.min_depth.setValue(14)
+        self.min_depth.setToolTip("Higher = reject more shadows (but may drop faint pores)")
+        form.addRow("Pore depth threshold", self.min_depth)
+
+        self.split_factor = QDoubleSpinBox()
+        self.split_factor.setRange(1.0, 10.0)
+        self.split_factor.setDecimals(1)
+        self.split_factor.setSingleStep(0.1)
+        self.split_factor.setValue(1.8)
+        self.split_factor.setToolTip("Higher = less splitting of pores")
+        form.addRow("Split threshold (× typical)", self.split_factor)
 
         self.exclude_edge = QCheckBox("Exclude edge-touching pores")
         self.exclude_edge.setChecked(True)
@@ -154,8 +163,9 @@ class ParamsPanel(QWidget):
         p = AnalysisParams()
         p.strategy = DetectionStrategyName(self.strategy.currentText())
         p.pores.min_area_um2 = self.min_area.value()
-        p.pores.max_area_um2 = self.max_area.value() or None
-        p.pores.max_diameter_um = self.max_diam.value()
+        p.pores.max_area_um2 = self.max_area.value()
+        p.pores.min_depth = self.min_depth.value()
+        p.pores.split_merge_factor = self.split_factor.value()
         p.pores.exclude_edge = self.exclude_edge.isChecked()
         p.pores.watershed = self.watershed.isChecked()
         p.preprocessing.subtract_background = self.subtract_bg.isChecked()
