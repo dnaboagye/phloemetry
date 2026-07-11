@@ -43,6 +43,16 @@ Living document. Checkboxes reflect current state; update as work lands.
 - [x] Drawing tools: polygon, freehand, ellipse, **magnetic lasso** (livewire).
 - [x] Post-draw popup: Set tube / Set plate / Add pore / Exclude inside.
 - [x] Thicker sieve-tube outline; double-click `.command` launcher.
+- [x] Literature-based size presets (pore eq-diam ~0.1–15 µm; tube ~6–80 µm) driving
+      detection and filtering.
+- [x] CLAHE local-contrast pore detection (recovers low-contrast pores in dark plates).
+- [x] Robust auto tube: pore-cluster with thick-wall barriers + leak-severing, complete
+      convex-oval outline clamped to tube size. Validated on 2010/2015/011.
+- [x] Tube & plate cross-sectional area in the Results panel + Excel summary.
+- [x] Photoshop-style left tool rail (14 tools) + dark theme; line/polyline/angle
+      measurement tools; text/arrow annotations.
+- [ ] Auto detection still under-covers slanted/partial plates (2015 right side) and
+      admits some false positives on textured neighbours — main driver for Phase 3 model.
 - [ ] Run analysis/detection on a `QThread` so large images don't block the UI.
 - [ ] Improve very-dark / dense-pore recall (currently under-detected in the
       darkest plate areas) — main driver for the Phase 3 model.
