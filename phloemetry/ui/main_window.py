@@ -16,7 +16,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QAction, QActionGroup, QCursor
 from PySide6.QtWidgets import (
     QApplication,
@@ -55,6 +55,7 @@ from ..core.schema import (
     TubeMeasurement,
 )
 from .canvas import MicrographCanvas, Tool
+from .icons import tool_icon
 from .widgets import CalibrationPanel, ParamsPanel, ResultsPanel
 
 _IMAGE_FILTER = "Micrographs (*.tif *.tiff *.png *.jpg *.jpeg *.bmp)"
@@ -109,42 +110,58 @@ class MainWindow(QMainWindow):
         filemenu.addSeparator()
         self._act("Quit", filemenu, self.close, "Ctrl+Q")
 
-        # Tool toolbar (mutually exclusive editing tools).
-        tb = QToolBar("Tools", self)
-        tb.setMovable(False)
-        self.addToolBar(tb)
+        # Left vertical tool rail (Photoshop-style). All tools live here.
+        rail = QToolBar("Tools", self)
+        rail.setObjectName("ToolRail")
+        rail.setMovable(False)
+        rail.setOrientation(Qt.Vertical)
+        rail.setIconSize(QSize(24, 24))
+        self.addToolBar(Qt.LeftToolBarArea, rail)
         self._tool_group = QActionGroup(self)
         self._tool_group.setExclusive(True)
         self._tool_actions: dict[Tool, QAction] = {}
-        for label, tool in [
-            ("View/Pan", Tool.VIEW),
-            ("Scale bar", Tool.SCALEBAR),
-            ("Delete pore", Tool.DELETE_PORE),
-            ("Toggle exclude", Tool.EXCLUDE_PORE),
-            ("Draw: Polygon", Tool.DRAW_POLYGON),
-            ("Draw: Freehand", Tool.DRAW_FREEHAND),
-            ("Draw: Ellipse", Tool.DRAW_ELLIPSE),
-            ("Draw: Magnetic lasso", Tool.DRAW_MAGNETIC),
-        ]:
-            act = QAction(label, self, checkable=True)
-            act.triggered.connect(lambda _=False, t=tool: self.canvas.set_tool(t))
-            self._tool_group.addAction(act)
-            tb.addAction(act)
-            self._tool_actions[tool] = act
+
+        groups = [
+            [("Hand — pan / scroll", Tool.VIEW, "hand"),
+             ("Magnifier — zoom", Tool.ZOOM, "zoom")],
+            [("Scale bar — calibrate", Tool.SCALEBAR, "scalebar")],
+            [("Straight line — measure", Tool.MEASURE_LINE, "line"),
+             ("Segmented line — measure", Tool.MEASURE_POLYLINE, "polyline"),
+             ("Angle — measure", Tool.MEASURE_ANGLE, "angle")],
+            [("Magnetic lasso", Tool.DRAW_MAGNETIC, "lasso"),
+             ("Paintbrush — freehand region", Tool.DRAW_FREEHAND, "brush"),
+             ("Polygon region", Tool.DRAW_POLYGON, "polygon"),
+             ("Ellipse region", Tool.DRAW_ELLIPSE, "ellipse")],
+            [("Delete pore", Tool.DELETE_PORE, "delete"),
+             ("Toggle exclude pore", Tool.EXCLUDE_PORE, "exclude")],
+            [("Text annotation", Tool.TEXT, "text"),
+             ("Arrow annotation", Tool.ARROW, "arrow")],
+        ]
+        for gi, group in enumerate(groups):
+            if gi:
+                rail.addSeparator()
+            for tip, tool, icon in group:
+                act = QAction(tool_icon(icon), tip, self, checkable=True)
+                act.setToolTip(tip)
+                act.triggered.connect(lambda _=False, t=tool: self.canvas.set_tool(t))
+                self._tool_group.addAction(act)
+                rail.addAction(act)
+                self._tool_actions[tool] = act
         self._tool_actions[Tool.VIEW].setChecked(True)
 
-        tb.addSeparator()
-        self._act("Analyze", tb, self.run_analysis)
-
-        # View toggles.
-        vb = QToolBar("Layers", self)
-        self.addToolBar(vb)
+        # Top action bar: Analyze + layer visibility toggles.
+        top = QToolBar("Actions", self)
+        top.setMovable(False)
+        self.addToolBar(Qt.TopToolBarArea, top)
+        analyze = self._act("Analyze", top, self.run_analysis)
+        analyze.setToolTip("Auto-detect tube, plate and pores (Analyze)")
+        top.addSeparator()
         for label, attr in [("Tubes", "show_tubes"), ("Plates", "show_plates"),
                             ("Pores", "show_pores"), ("Labels", "show_labels")]:
             a = QAction(label, self, checkable=True)
             a.setChecked(True)
             a.triggered.connect(lambda checked, at=attr: self._toggle_layer(at, checked))
-            vb.addAction(a)
+            top.addAction(a)
 
     def _act(self, text, target, slot, shortcut=None):
         act = QAction(text, self)
@@ -205,6 +222,7 @@ class MainWindow(QMainWindow):
             cal = self.loaded.suggested_calibration
         if cal is not None:
             self.calibration = cal
+        self.canvas.calibration = self.calibration
         self.cal_panel.show_calibration(self.calibration)
         meta = self.loaded.suggested_calibration
         self.cal_panel.set_metadata_available(
@@ -218,17 +236,20 @@ class MainWindow(QMainWindow):
             (x1, y1), (x2, y2),
             self.cal_panel.scalebar_length(), self.cal_panel.scalebar_unit())
         self.calibration = cal
+        self.canvas.calibration = cal
         self.cal_panel.show_calibration(cal)
         self._activate_tool(Tool.VIEW)
         self.statusBar().showMessage(cal.notes)
 
     def _apply_manual_calibration(self, um_per_px: float):
         self.calibration = calibration_from_um_per_px(um_per_px)
+        self.canvas.calibration = self.calibration
         self.cal_panel.show_calibration(self.calibration)
 
     def _apply_metadata_calibration(self):
         if self.loaded and self.loaded.suggested_calibration:
             self.calibration = self.loaded.suggested_calibration
+            self.canvas.calibration = self.calibration
             self.cal_panel.show_calibration(self.calibration)
 
     # ------------------------------------------------------------------ #

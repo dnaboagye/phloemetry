@@ -102,6 +102,7 @@ class MicrographCanvas(QGraphicsView):
         self._annot_items: list = []                # persistent measurement/annotation items
         self.result: ImageAnalysisResult | None = None
         self.calibration = None                     # set by the main window for measurements
+        self._user_zoomed = False
         self.tool = Tool.VIEW
         self.livewire = LiveWire()
 
@@ -127,6 +128,7 @@ class MicrographCanvas(QGraphicsView):
         self._pixmap_item = self._scene.addPixmap(_numpy_to_qpixmap(arr))
         self._scene.setSceneRect(self._pixmap_item.boundingRect())
         self.resetTransform()
+        self._user_zoomed = False
         self.fitInView(self._pixmap_item, Qt.KeepAspectRatio)
         self.result = None
         if gray_for_livewire is not None:
@@ -217,6 +219,14 @@ class MicrographCanvas(QGraphicsView):
     def wheelEvent(self, event):
         factor = 1.25 if event.angleDelta().y() > 0 else 1 / 1.25
         self.scale(factor, factor)
+        self._user_zoomed = True
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # Keep the image fit-to-view until the user zooms, so it fills the canvas
+        # regardless of when the image was loaded relative to the window sizing.
+        if self._pixmap_item is not None and not getattr(self, "_user_zoomed", False):
+            self.fitInView(self._pixmap_item, Qt.KeepAspectRatio)
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Escape:
@@ -257,6 +267,7 @@ class MicrographCanvas(QGraphicsView):
             factor = 1 / 1.4 if (mod & Qt.AltModifier) else 1.4
             self.scale(factor, factor)
             self.centerOn(pos)
+            self._user_zoomed = True
             return
         if self.tool == Tool.TEXT:
             self._place_text(pos)

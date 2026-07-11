@@ -21,10 +21,12 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     from .main_window import MainWindow
+    from .theme import DARK_QSS
 
     app = QApplication.instance() or QApplication(argv or sys.argv)
     app.setApplicationName("Phloemetry")
     app.setOrganizationName("Phloemetry")
+    app.setStyleSheet(DARK_QSS)
     win = MainWindow()
     win.show()
     return app.exec()
