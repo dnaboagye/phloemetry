@@ -59,18 +59,39 @@ def convex_hull_mask(mask: np.ndarray) -> np.ndarray:
     return out.astype(bool)
 
 
-def largest_pore_cluster(pore_mask: np.ndarray, cal: Calibration, bridge_um: float) -> np.ndarray:
+def thick_walls(gray: np.ndarray, cal: Calibration, min_thickness_um: float) -> np.ndarray:
+    """Bright walls thicker than ``min_thickness_um`` (the cell walls).
+
+    A morphological opening removes the thin bright inter-pore mesh inside a plate
+    while keeping the thick cell walls that separate one cell from the next. Used
+    as a barrier so pore clustering merges pores within a cell but not across the
+    wall into a neighbouring cell.
+    """
+    walls = segment_walls(gray, cal)
+    r = max(1, int(round(0.5 * min_thickness_um * cal.px_per_um)))
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+    return cv2.morphologyEx(walls.astype(np.uint8), cv2.MORPH_OPEN, k).astype(bool)
+
+
+def largest_pore_cluster(pore_mask: np.ndarray, cal: Calibration, bridge_um: float,
+                         barrier: np.ndarray | None = None) -> np.ndarray:
     """Return the subset of ``pore_mask`` belonging to the largest pore *field*.
 
     Pores of one sieve plate sit close together; dilating by ``bridge_um`` merges
-    them into fields, and the field with the most pore area is the central plate.
-    This reliably locks onto the main plate instead of a stray neighbouring pore.
+    them into fields, and the field with the most pore area (centre-biased) is the
+    central plate. When ``barrier`` (thick cell walls) is given, bridges are cut at
+    the walls so the field cannot leak into a neighbouring cell.
     """
     if not pore_mask.any():
         return np.zeros(pore_mask.shape, dtype=bool)
     r = max(1, int(round(bridge_um * cal.px_per_um)))
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
     fields = cv2.dilate(pore_mask.astype(np.uint8), k)
+    if barrier is not None:
+        fields[barrier] = 0
+    # Opening severs thin necks (leaks across a broken wall into false positives)
+    # while preserving the dense plate core, which is far wider than the neck.
+    fields = cv2.morphologyEx(fields, cv2.MORPH_OPEN, k).astype(bool)
     labels, n = ndi.label(fields)
     if n == 0:
         return np.zeros(pore_mask.shape, dtype=bool)
@@ -231,6 +252,7 @@ def find_tube_cell(gray: np.ndarray, cluster_pore_mask: np.ndarray,
     lo_px, hi_px = (a / cal.area_um2_per_px2 for a in params.tube_area_bounds_um2()) \
         if cal.area_um2_per_px2 > 0 else (0.0, float("inf"))
 
+    cluster_area = max(1.0, float(cluster_pore_mask.sum()))
     walls = segment_walls(gray, cal)
     labels, n = ndi.label(~walls)
     best_mask, best_overlap = None, 0.0
@@ -240,14 +262,19 @@ def find_tube_cell(gray: np.ndarray, cluster_pore_mask: np.ndarray,
         if overlap > best_overlap:
             best_mask, best_overlap = comp, overlap
 
-    if best_mask is not None and not _touches_border(best_mask):
+    # Use the enclosing cell only when it actually contains most of the pore field
+    # (i.e. an open lumen, not a dense plate whose bright inter-pore mesh reads as
+    # wall and shreds the lumen into per-pore holes).
+    if (best_mask is not None and not _touches_border(best_mask)
+            and best_overlap >= 0.5 * cluster_area):
         hull = convex_hull_mask(ndi.binary_fill_holes(best_mask))
         if lo_px <= hull.sum() <= hi_px:
             return hull
 
-    # Fallback: scale the pore-field hull to a plausible tube size.
+    # Fallback: the plate fills most of the tube, so the tube is the pore field's
+    # convex hull expanded modestly to the cell wall, clamped to plausible size.
     field_hull = convex_hull_mask(cluster_pore_mask)
     field_area = max(1.0, float(field_hull.sum()))
-    target = min(max(field_area * 1.6, lo_px), hi_px) if hi_px > lo_px else field_area * 1.6
+    target = min(max(field_area * 1.25, lo_px), hi_px) if hi_px > lo_px else field_area * 1.25
     factor = max(1.0, (target / field_area) ** 0.5)
     return _scaled_hull(field_hull, factor)

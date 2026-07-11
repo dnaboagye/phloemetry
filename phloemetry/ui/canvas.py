@@ -45,19 +45,27 @@ _PORE = QColor(0, 230, 0)
 _PORE_EXCLUDED = QColor(150, 150, 150)
 _SCALEBAR = QColor(255, 60, 60)
 _TEMP = QColor(255, 255, 0)
+_MEASURE = QColor(0, 220, 220)
+_ANNOT = QColor(255, 210, 40)
 
 _DRAW_TOOLS = None  # populated after Tool is defined
 
 
 class Tool(Enum):
-    VIEW = auto()
+    VIEW = auto()          # hand / scroll (pan)
+    ZOOM = auto()          # magnifier
     SCALEBAR = auto()
     DELETE_PORE = auto()
     EXCLUDE_PORE = auto()
     DRAW_POLYGON = auto()
-    DRAW_FREEHAND = auto()
+    DRAW_FREEHAND = auto()  # paintbrush
     DRAW_ELLIPSE = auto()
     DRAW_MAGNETIC = auto()
+    MEASURE_LINE = auto()   # straight line
+    MEASURE_POLYLINE = auto()  # segmented line
+    MEASURE_ANGLE = auto()  # angle
+    TEXT = auto()
+    ARROW = auto()
 
 
 _DRAW_TOOLS = {Tool.DRAW_POLYGON, Tool.DRAW_FREEHAND, Tool.DRAW_ELLIPSE, Tool.DRAW_MAGNETIC}
@@ -91,16 +99,19 @@ class MicrographCanvas(QGraphicsView):
 
         self._pixmap_item: QGraphicsPixmapItem | None = None
         self._overlay_items: list = []
+        self._annot_items: list = []                # persistent measurement/annotation items
         self.result: ImageAnalysisResult | None = None
+        self.calibration = None                     # set by the main window for measurements
         self.tool = Tool.VIEW
         self.livewire = LiveWire()
 
         # transient drawing state
         self._start: QPointF | None = None
         self._temp_item = None
-        self._poly_points: list[QPointF] = []       # polygon / freehand vertices
+        self._poly_points: list[QPointF] = []       # polygon / freehand / measure vertices
         self._mag_points: list[tuple[float, float]] = []  # committed magnetic path
         self._mag_seeded = False
+        self._measure_points: list[QPointF] = []    # polyline / angle vertices
 
         self.show_tubes = True
         self.show_plates = True
@@ -111,6 +122,7 @@ class MicrographCanvas(QGraphicsView):
     def set_image(self, arr: np.ndarray, gray_for_livewire: np.ndarray | None = None) -> None:
         self._scene.clear()
         self._overlay_items.clear()
+        self._annot_items.clear()
         self._temp_item = None
         self._pixmap_item = self._scene.addPixmap(_numpy_to_qpixmap(arr))
         self._scene.setSceneRect(self._pixmap_item.boundingRect())
@@ -125,13 +137,19 @@ class MicrographCanvas(QGraphicsView):
         self._reset_drawing()
         self.setDragMode(QGraphicsView.ScrollHandDrag if tool == Tool.VIEW
                          else QGraphicsView.NoDrag)
-        self.setCursor(Qt.ArrowCursor if tool == Tool.VIEW else Qt.CrossCursor)
-        if tool in _DRAW_TOOLS:
-            self.status.emit(_HINTS.get(tool, ""))
+        if tool == Tool.VIEW:
+            self.setCursor(Qt.OpenHandCursor)
+        elif tool == Tool.TEXT:
+            self.setCursor(Qt.IBeamCursor)
+        else:
+            self.setCursor(Qt.CrossCursor)
+        if tool in _HINTS:
+            self.status.emit(_HINTS[tool])
 
     def _reset_drawing(self):
         self._poly_points.clear()
         self._mag_points.clear()
+        self._measure_points.clear()
         self._mag_seeded = False
         self.livewire.reset()
         self._clear_temp()
@@ -228,10 +246,31 @@ class MicrographCanvas(QGraphicsView):
             return super().mousePressEvent(event)
         pos = self.mapToScene(event.position().toPoint())
 
-        if self.tool in (Tool.SCALEBAR, Tool.DRAW_ELLIPSE, Tool.DRAW_FREEHAND):
+        if self.tool in (Tool.SCALEBAR, Tool.DRAW_ELLIPSE, Tool.DRAW_FREEHAND,
+                         Tool.MEASURE_LINE, Tool.ARROW):
             self._start = pos
             if self.tool == Tool.DRAW_FREEHAND:
                 self._poly_points = [pos]
+            return
+        if self.tool == Tool.ZOOM:
+            mod = event.modifiers()
+            factor = 1 / 1.4 if (mod & Qt.AltModifier) else 1.4
+            self.scale(factor, factor)
+            self.centerOn(pos)
+            return
+        if self.tool == Tool.TEXT:
+            self._place_text(pos)
+            return
+        if self.tool == Tool.MEASURE_POLYLINE:
+            self._measure_points.append(pos)
+            self._refresh_temp_polygon(self._measure_points, closed=False)
+            return
+        if self.tool == Tool.MEASURE_ANGLE:
+            self._measure_points.append(pos)
+            if len(self._measure_points) >= 3:
+                self._finish_angle()
+            else:
+                self._refresh_temp_polygon(self._measure_points, closed=False)
             return
         if self.tool == Tool.DELETE_PORE:
             pid = self._nearest_pore_id(pos)
@@ -256,10 +295,14 @@ class MicrographCanvas(QGraphicsView):
         pos = self.mapToScene(event.position().toPoint())
         self.status.emit(f"x={pos.x():.0f}, y={pos.y():.0f} px")
 
-        if self._start is not None and self.tool == Tool.SCALEBAR:
+        if self._start is not None and self.tool in (Tool.SCALEBAR, Tool.MEASURE_LINE, Tool.ARROW):
             self._clear_temp_only()
+            color = _SCALEBAR if self.tool == Tool.SCALEBAR else _TEMP
             self._temp_item = self._scene.addLine(self._start.x(), self._start.y(),
-                                                  pos.x(), pos.y(), self._pen(_SCALEBAR, 2))
+                                                  pos.x(), pos.y(), self._pen(color, 2))
+            if self.tool == Tool.MEASURE_LINE:
+                self.status.emit("Length: " + self._um(math.hypot(
+                    pos.x() - self._start.x(), pos.y() - self._start.y())))
         elif self._start is not None and self.tool == Tool.DRAW_ELLIPSE:
             self._clear_temp_only()
             r = QGraphicsEllipseItem(min(self._start.x(), pos.x()), min(self._start.y(), pos.y()),
@@ -286,6 +329,12 @@ class MicrographCanvas(QGraphicsView):
             elif self.tool == Tool.DRAW_FREEHAND:
                 self._start = None
                 self._finish_current_polygon()
+            elif self.tool == Tool.MEASURE_LINE:
+                self._finish_measure_line(self._start, pos)
+                self._clear_temp()
+            elif self.tool == Tool.ARROW:
+                self._finish_arrow(self._start, pos)
+                self._clear_temp()
             return
         return super().mouseReleaseEvent(event)
 
@@ -295,6 +344,9 @@ class MicrographCanvas(QGraphicsView):
             return
         if self.tool == Tool.DRAW_MAGNETIC:
             self._magnetic_finish()
+            return
+        if self.tool == Tool.MEASURE_POLYLINE:
+            self._finish_polyline()
             return
         return super().mouseDoubleClickEvent(event)
 
@@ -314,6 +366,76 @@ class MicrographCanvas(QGraphicsView):
             self.region_completed.emit(poly)
         else:
             self._reset_drawing()
+
+    # ---- measurements & annotations (persistent scene items) ---- #
+    def _um(self, length_px: float) -> str:
+        if self.calibration is not None:
+            return f"{length_px * self.calibration.um_per_px:.3f} µm"
+        return f"{length_px:.0f} px (uncalibrated)"
+
+    def _annot_label(self, text: str, at: QPointF, color=_MEASURE):
+        item = QGraphicsSimpleTextItem(text)
+        item.setBrush(QBrush(color))
+        item.setPos(at.x() + 4, at.y() + 4)
+        item.setFlag(item.GraphicsItemFlag.ItemIgnoresTransformations, True)
+        self._scene.addItem(item)
+        self._annot_items.append(item)
+
+    def _annot_line(self, p0: QPointF, p1: QPointF, color):
+        it = self._scene.addLine(p0.x(), p0.y(), p1.x(), p1.y(), self._pen(color, 2))
+        self._annot_items.append(it)
+
+    def _finish_measure_line(self, p0: QPointF, p1: QPointF):
+        length = math.hypot(p1.x() - p0.x(), p1.y() - p0.y())
+        if length < 1:
+            return
+        self._annot_line(p0, p1, _MEASURE)
+        self._annot_label(self._um(length), QPointF((p0.x() + p1.x()) / 2, (p0.y() + p1.y()) / 2))
+        self.status.emit("Line length: " + self._um(length))
+
+    def _finish_polyline(self):
+        pts = self._measure_points
+        if len(pts) < 2:
+            self._reset_drawing()
+            return
+        total = sum(math.hypot(pts[i + 1].x() - pts[i].x(), pts[i + 1].y() - pts[i].y())
+                    for i in range(len(pts) - 1))
+        for i in range(len(pts) - 1):
+            self._annot_line(pts[i], pts[i + 1], _MEASURE)
+        self._annot_label("Σ " + self._um(total), pts[-1])
+        self.status.emit("Segmented length: " + self._um(total))
+        self._reset_drawing()
+
+    def _finish_angle(self):
+        a, b, c = self._measure_points[:3]   # a = vertex
+        v1 = (b.x() - a.x(), b.y() - a.y())
+        v2 = (c.x() - a.x(), c.y() - a.y())
+        n1 = math.hypot(*v1) or 1e-9
+        n2 = math.hypot(*v2) or 1e-9
+        cosang = max(-1.0, min(1.0, (v1[0] * v2[0] + v1[1] * v2[1]) / (n1 * n2)))
+        deg = math.degrees(math.acos(cosang))
+        self._annot_line(a, b, _MEASURE)
+        self._annot_line(a, c, _MEASURE)
+        self._annot_label(f"{deg:.1f}°", a)
+        self.status.emit(f"Angle: {deg:.1f}°")
+        self._reset_drawing()
+
+    def _finish_arrow(self, p0: QPointF, p1: QPointF):
+        if math.hypot(p1.x() - p0.x(), p1.y() - p0.y()) < 2:
+            return
+        self._annot_line(p0, p1, _ANNOT)
+        ang = math.atan2(p1.y() - p0.y(), p1.x() - p0.x())
+        size = 12.0
+        for da in (math.radians(150), -math.radians(150)):
+            hx = p1.x() + size * math.cos(ang + da)
+            hy = p1.y() + size * math.sin(ang + da)
+            self._annot_line(p1, QPointF(hx, hy), _ANNOT)
+
+    def _place_text(self, pos: QPointF):
+        from PySide6.QtWidgets import QInputDialog
+        text, ok = QInputDialog.getText(self, "Text annotation", "Text:")
+        if ok and text:
+            self._annot_label(text, pos, _ANNOT)
 
     def _refresh_temp_polygon(self, points, closed=True):
         self._clear_temp_only()
@@ -363,8 +485,18 @@ class MicrographCanvas(QGraphicsView):
 
 
 _HINTS = {
+    Tool.VIEW: "Hand: drag to pan, wheel to zoom.",
+    Tool.ZOOM: "Magnifier: click to zoom in, Alt+click to zoom out.",
+    Tool.SCALEBAR: "Scale bar: drag a line along the printed bar, then confirm its length.",
+    Tool.DELETE_PORE: "Delete pore: click a pore to remove it.",
+    Tool.EXCLUDE_PORE: "Toggle exclude: click a pore to include/exclude it.",
     Tool.DRAW_POLYGON: "Polygon: click vertices, double-click to finish.",
-    Tool.DRAW_FREEHAND: "Freehand: press and drag to trace, release to finish.",
+    Tool.DRAW_FREEHAND: "Paintbrush: press and drag to trace, release to finish.",
     Tool.DRAW_ELLIPSE: "Ellipse: drag a box.",
     Tool.DRAW_MAGNETIC: "Magnetic lasso: click along the edge; double-click to close.",
+    Tool.MEASURE_LINE: "Line: drag to measure a straight distance.",
+    Tool.MEASURE_POLYLINE: "Segmented line: click points, double-click to total.",
+    Tool.MEASURE_ANGLE: "Angle: click the vertex, then two arms.",
+    Tool.TEXT: "Text: click to place a label.",
+    Tool.ARROW: "Arrow: drag from tail to head.",
 }
