@@ -7,7 +7,7 @@ makes the panels trivially testable.
 
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -28,10 +29,48 @@ from PySide6.QtWidgets import (
 from ..core.schema import (
     AnalysisParams,
     Calibration,
+    CalibrationSource,
     DetectionStrategyName,
     ImageAnalysisResult,
 )
 from ..core.units import SUPPORTED_UNITS
+
+
+class CollapsibleSection(QWidget):
+    """A header button that expands/collapses a content widget (accordion item)."""
+
+    toggled = Signal(object)   # emits self when opened
+
+    def __init__(self, title: str, parent=None):
+        super().__init__(parent)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        self.header = QToolButton()
+        self.header.setText(title)
+        self.header.setCheckable(True)
+        self.header.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.header.setArrowType(Qt.RightArrow)
+        self.header.setStyleSheet(
+            "QToolButton{border:1px solid #2A323D;border-radius:6px;padding:7px 10px;"
+            "font-weight:600;text-align:left;background:#1E2530;}"
+            "QToolButton:hover{border-color:#2563EB;}"
+            "QToolButton:checked{background:#2563EB;color:white;}")
+        self.header.clicked.connect(self._on_click)
+        self.content = QWidget()
+        self.content.setVisible(False)
+        lay.addWidget(self.header)
+        lay.addWidget(self.content)
+
+    def _on_click(self):
+        self.set_open(self.header.isChecked())
+        if self.header.isChecked():
+            self.toggled.emit(self)
+
+    def set_open(self, open_: bool):
+        self.header.setChecked(open_)
+        self.header.setArrowType(Qt.DownArrow if open_ else Qt.RightArrow)
+        self.content.setVisible(open_)
 
 
 class CalibrationPanel(QWidget):
@@ -48,8 +87,16 @@ class CalibrationPanel(QWidget):
         self.current.setStyleSheet("font-weight:600;")
         lay.addWidget(self.current)
 
-        box = QGroupBox("Scale bar")
-        form = QFormLayout(box)
+        # --- Accordion: three calibration methods, one expanded at a time. ---
+        self.sec_meta = CollapsibleSection("Embedded metadata")
+        mlay = QVBoxLayout(self.sec_meta.content)
+        self.meta_btn = QPushButton("Use embedded metadata calibration")
+        self.meta_btn.setEnabled(False)
+        self.meta_btn.clicked.connect(self.use_metadata_requested)
+        mlay.addWidget(self.meta_btn)
+
+        self.sec_bar = CollapsibleSection("Scale bar")
+        form = QFormLayout(self.sec_bar.content)
         self.length = QDoubleSpinBox()
         self.length.setRange(0.0001, 1e6)
         self.length.setValue(10.0)
@@ -62,10 +109,9 @@ class CalibrationPanel(QWidget):
         self.draw_btn = QPushButton("Draw scale bar over image")
         self.draw_btn.clicked.connect(self.scalebar_tool_requested)
         form.addRow(self.draw_btn)
-        lay.addWidget(box)
 
-        box2 = QGroupBox("Manual pixel size")
-        form2 = QFormLayout(box2)
+        self.sec_manual = CollapsibleSection("Manual pixel size")
+        form2 = QFormLayout(self.sec_manual.content)
         self.manual = QDoubleSpinBox()
         self.manual.setRange(1e-6, 1e6)
         self.manual.setDecimals(6)
@@ -74,13 +120,18 @@ class CalibrationPanel(QWidget):
         apply_btn.clicked.connect(lambda: self.manual_um_per_px_applied.emit(self.manual.value()))
         form2.addRow("µm / pixel", self.manual)
         form2.addRow(apply_btn)
-        lay.addWidget(box2)
 
-        self.meta_btn = QPushButton("Use embedded metadata calibration")
-        self.meta_btn.setEnabled(False)
-        self.meta_btn.clicked.connect(self.use_metadata_requested)
-        lay.addWidget(self.meta_btn)
+        self._sections = [self.sec_meta, self.sec_bar, self.sec_manual]
+        for s in self._sections:
+            s.toggled.connect(self._expand_only)
+            lay.addWidget(s)
+        self.sec_bar.set_open(True)     # sensible default before an image loads
         lay.addStretch(1)
+
+    def _expand_only(self, section: CollapsibleSection):
+        for s in self._sections:
+            if s is not section:
+                s.set_open(False)
 
     def scalebar_length(self) -> float:
         return self.length.value()
@@ -90,8 +141,12 @@ class CalibrationPanel(QWidget):
 
     def set_metadata_available(self, available: bool, text: str = ""):
         self.meta_btn.setEnabled(available)
-        if available and text:
-            self.meta_btn.setText(f"Use embedded metadata ({text})")
+        self.meta_btn.setText(
+            f"Use embedded metadata ({text})" if (available and text)
+            else "Use embedded metadata calibration")
+        # If the image carries a pixel size, surface that method by default.
+        self._expand_only(self.sec_meta if available else self.sec_bar)
+        (self.sec_meta if available else self.sec_bar).set_open(True)
 
     def show_calibration(self, cal: Calibration | None):
         if cal is None:
@@ -100,6 +155,11 @@ class CalibrationPanel(QWidget):
         unc = f" ±{cal.rel_uncertainty*100:.1f}%" if cal.rel_uncertainty else ""
         self.current.setText(
             f"{cal.um_per_px:.5g} µm/px{unc}\nsource: {cal.source.value}")
+        # Expand the method that produced the current calibration.
+        target = {CalibrationSource.MANUAL_SCALEBAR: self.sec_bar,
+                  CalibrationSource.MANUAL_ENTRY: self.sec_manual}.get(cal.source, self.sec_meta)
+        self._expand_only(target)
+        target.set_open(True)
 
 
 class ParamsPanel(QWidget):

@@ -57,6 +57,9 @@ class Tool(Enum):
     SCALEBAR = auto()
     DELETE_PORE = auto()
     EXCLUDE_PORE = auto()
+    ADD_PORE_WAND = auto()  # magic-wand: click a hole to add it
+    ADJUST_TUBE = auto()    # trace to replace the sieve tube
+    ADJUST_PLATE = auto()   # trace to replace the sieve plate
     DRAW_POLYGON = auto()
     DRAW_FREEHAND = auto()  # paintbrush
     DRAW_ELLIPSE = auto()
@@ -68,7 +71,14 @@ class Tool(Enum):
     ARROW = auto()
 
 
+# Tools that use the magnetic-lasso tracing interaction and emit region_completed.
+_MAGNETIC_TOOLS = None  # set after class body
+
+
 _DRAW_TOOLS = {Tool.DRAW_POLYGON, Tool.DRAW_FREEHAND, Tool.DRAW_ELLIPSE, Tool.DRAW_MAGNETIC}
+# Magnetic-lasso tracing is shared by the freehand magnetic tool and the
+# adjust-tube / adjust-plate tools (which set the region role directly).
+_MAGNETIC_TOOLS = {Tool.DRAW_MAGNETIC, Tool.ADJUST_TUBE, Tool.ADJUST_PLATE}
 
 
 def _numpy_to_qpixmap(arr: np.ndarray) -> QPixmap:
@@ -86,6 +96,7 @@ class MicrographCanvas(QGraphicsView):
     scalebar_drawn = Signal(float, float, float, float)
     pore_delete_requested = Signal(int)
     pore_toggle_requested = Signal(int)
+    pore_wand_requested = Signal(float, float)   # magic-wand add pore at (x, y)
     region_completed = Signal(list)          # [(x, y), ...] image-pixel polygon
     status = Signal(str)
 
@@ -293,11 +304,14 @@ class MicrographCanvas(QGraphicsView):
             if pid is not None:
                 self.pore_toggle_requested.emit(pid)
             return
+        if self.tool == Tool.ADD_PORE_WAND:
+            self.pore_wand_requested.emit(pos.x(), pos.y())
+            return
         if self.tool == Tool.DRAW_POLYGON:
             self._poly_points.append(pos)
             self._refresh_temp_polygon(self._poly_points)
             return
-        if self.tool == Tool.DRAW_MAGNETIC:
+        if self.tool in _MAGNETIC_TOOLS:
             self._magnetic_click(pos)
             return
         return super().mousePressEvent(event)
@@ -324,7 +338,7 @@ class MicrographCanvas(QGraphicsView):
         elif self._start is not None and self.tool == Tool.DRAW_FREEHAND:
             self._poly_points.append(pos)
             self._refresh_temp_polygon(self._poly_points, closed=False)
-        elif self.tool == Tool.DRAW_MAGNETIC and self._mag_seeded:
+        elif self.tool in _MAGNETIC_TOOLS and self._mag_seeded:
             self._magnetic_preview(pos)
         return super().mouseMoveEvent(event)
 
@@ -353,7 +367,7 @@ class MicrographCanvas(QGraphicsView):
         if self.tool == Tool.DRAW_POLYGON:
             self._finish_current_polygon()
             return
-        if self.tool == Tool.DRAW_MAGNETIC:
+        if self.tool in _MAGNETIC_TOOLS:
             self._magnetic_finish()
             return
         if self.tool == Tool.MEASURE_POLYLINE:
@@ -501,6 +515,9 @@ _HINTS = {
     Tool.SCALEBAR: "Scale bar: drag a line along the printed bar, then confirm its length.",
     Tool.DELETE_PORE: "Delete pore: click a pore to remove it.",
     Tool.EXCLUDE_PORE: "Toggle exclude: click a pore to include/exclude it.",
+    Tool.ADD_PORE_WAND: "Add pore (magic wand): click a dark hole to add it.",
+    Tool.ADJUST_TUBE: "Adjust tube: trace the tube outline (double-click to close).",
+    Tool.ADJUST_PLATE: "Adjust plate: trace the plate outline (double-click to close).",
     Tool.DRAW_POLYGON: "Polygon: click vertices, double-click to finish.",
     Tool.DRAW_FREEHAND: "Paintbrush: press and drag to trace, release to finish.",
     Tool.DRAW_ELLIPSE: "Ellipse: drag a box.",

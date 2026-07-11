@@ -56,6 +56,7 @@ from ..core.schema import (
 )
 from .canvas import MicrographCanvas, Tool
 from .icons import tool_icon
+from .ribbon import FloatingToolRibbon
 from .widgets import CalibrationPanel, ParamsPanel, ResultsPanel
 
 _IMAGE_FILTER = "Micrographs (*.tif *.tiff *.png *.jpg *.jpeg *.bmp)"
@@ -72,15 +73,25 @@ class MainWindow(QMainWindow):
         self.result: ImageAnalysisResult | None = None
         self.project: Project | None = None
 
+        # Undo/redo history of result snapshots.
+        self._undo_stack: list = []
+        self._redo_stack: list = []
+        self._region_role: str | None = None   # set by Adjust Tube/Plate tools
+
         self.canvas = MicrographCanvas(self)
         self.setCentralWidget(self.canvas)
+        # Right dock column spans the full height (starts at the very top).
+        self.setCorner(Qt.TopRightCorner, Qt.RightDockWidgetArea)
+        self.setCorner(Qt.BottomRightCorner, Qt.RightDockWidgetArea)
 
         self.cal_panel = CalibrationPanel()
         self.params_panel = ParamsPanel()
         self.results_panel = ResultsPanel()
         self._build_docks()
         self._build_menu_and_toolbars()
+        self._build_edit_ribbon()
         self._connect_signals()
+        self._update_undo_actions()
         self.statusBar().showMessage("Open a micrograph to begin.")
 
     # ------------------------------------------------------------------ #
@@ -132,8 +143,6 @@ class MainWindow(QMainWindow):
              ("Paintbrush — freehand region", Tool.DRAW_FREEHAND, "brush"),
              ("Polygon region", Tool.DRAW_POLYGON, "polygon"),
              ("Ellipse region", Tool.DRAW_ELLIPSE, "ellipse")],
-            [("Delete pore", Tool.DELETE_PORE, "delete"),
-             ("Toggle exclude pore", Tool.EXCLUDE_PORE, "exclude")],
             [("Text annotation", Tool.TEXT, "text"),
              ("Arrow annotation", Tool.ARROW, "arrow")],
         ]
@@ -149,10 +158,16 @@ class MainWindow(QMainWindow):
                 self._tool_actions[tool] = act
         self._tool_actions[Tool.VIEW].setChecked(True)
 
-        # Top action bar: Analyze + layer visibility toggles.
+        # Top action bar: Undo/Redo + Analyze + layer visibility toggles.
         top = QToolBar("Actions", self)
         top.setMovable(False)
         self.addToolBar(Qt.TopToolBarArea, top)
+        self.act_undo = self._act("↶ Undo", top, self.undo, "Ctrl+Z")
+        self.act_redo = self._act("↷ Redo", top, self.redo, "Ctrl+Shift+Z")
+        # Also accept Ctrl+Y for redo (common on Windows).
+        redo_alt = QAction(self); redo_alt.setShortcut("Ctrl+Y")
+        redo_alt.triggered.connect(self.redo); self.addAction(redo_alt)
+        top.addSeparator()
         analyze = self._act("Analyze", top, self.run_analysis)
         analyze.setToolTip("Auto-detect tube, plate and pores (Analyze)")
         top.addSeparator()
@@ -162,6 +177,25 @@ class MainWindow(QMainWindow):
             a.setChecked(True)
             a.triggered.connect(lambda checked, at=attr: self._toggle_layer(at, checked))
             top.addAction(a)
+
+    def _build_edit_ribbon(self):
+        """Floating, draggable ribbon of analysis-editing tools (shown after analysis)."""
+        self.ribbon = FloatingToolRibbon(self.canvas)
+        specs = [
+            ("Delete pore — click a pore to remove", Tool.DELETE_PORE, "delete"),
+            ("Exclude pore — click to include/exclude", Tool.EXCLUDE_PORE, "exclude"),
+            ("Add pore (magic wand) — click a hole", Tool.ADD_PORE_WAND, "brush"),
+            ("Adjust tube — trace the outline", Tool.ADJUST_TUBE, "polygon"),
+            ("Adjust plate — trace the outline", Tool.ADJUST_PLATE, "lasso"),
+        ]
+        for tip, tool, icon in specs:
+            act = QAction(tool_icon(icon), tip, self, checkable=True)
+            act.setToolTip(tip)
+            act.triggered.connect(lambda _=False, t=tool: self._activate_tool(t))
+            self._tool_group.addAction(act)
+            self._tool_actions[tool] = act
+            self.ribbon.add_action(act)
+        self.ribbon.hide()
 
     def _act(self, text, target, slot, shortcut=None):
         act = QAction(text, self)
@@ -181,10 +215,15 @@ class MainWindow(QMainWindow):
         self.canvas.scalebar_drawn.connect(self._on_scalebar_drawn)
         self.canvas.pore_delete_requested.connect(self._delete_pore)
         self.canvas.pore_toggle_requested.connect(self._toggle_pore)
+        self.canvas.pore_wand_requested.connect(self._wand_add_pore)
         self.canvas.region_completed.connect(self._on_region_completed)
         self.canvas.status.connect(lambda s: self.statusBar().showMessage(s))
 
     def _activate_tool(self, tool: Tool):
+        # Adjust Tube/Plate reuse the magnetic-lasso interaction but pre-set the role
+        # so completing the trace applies directly (no popup).
+        self._region_role = {Tool.ADJUST_TUBE: "tube",
+                             Tool.ADJUST_PLATE: "plate"}.get(tool)
         self._tool_actions[tool].setChecked(True)
         self.canvas.set_tool(tool)
 
@@ -209,6 +248,10 @@ class MainWindow(QMainWindow):
             return
         self.result = None
         self.calibration = None
+        self._undo_stack.clear()
+        self._redo_stack.clear()
+        self._update_undo_actions()
+        self.ribbon.hide()
         base = self.loaded.rgb if self.loaded.rgb is not None else self.loaded.gray
         # Feed the databar-free grayscale to the magnetic lasso's edge engine.
         self.canvas.set_image(base, gray_for_livewire=self.loaded.analysis_gray())
@@ -238,7 +281,6 @@ class MainWindow(QMainWindow):
         self.calibration = cal
         self.canvas.calibration = cal
         self.cal_panel.show_calibration(cal)
-        self._activate_tool(Tool.VIEW)
         self.statusBar().showMessage(cal.notes)
 
     def _apply_manual_calibration(self, um_per_px: float):
@@ -266,7 +308,7 @@ class MainWindow(QMainWindow):
             return
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            self.result = analyze_array(self.loaded, self.calibration, self.params_panel.params())
+            new_result = analyze_array(self.loaded, self.calibration, self.params_panel.params())
         except UncalibratedError as e:
             QMessageBox.information(self, "Not calibrated", str(e))
             return
@@ -275,8 +317,13 @@ class MainWindow(QMainWindow):
             return
         finally:
             QApplication.restoreOverrideCursor()
+        self._push_undo()                    # allow undoing the analysis
+        self.result = new_result
         self.canvas.render_overlays(self.result)
         self.results_panel.set_result(self.result)
+        # Reveal the floating edit ribbon at the top-right of the image.
+        self.ribbon.show()
+        self.ribbon.place_top_right()
         self.statusBar().showMessage(
             f"Analyzed: {self.result.image_stats.count} pores across "
             f"{len(self.result.plates)} plate(s).")
@@ -293,6 +340,7 @@ class MainWindow(QMainWindow):
     def _delete_pore(self, pore_id: int):
         if not self._require_result():
             return
+        self._push_undo()
         self.result.pores = [p for p in self.result.pores if p.id != pore_id]
         for pl in self.result.plates:
             if pore_id in pl.pore_ids:
@@ -302,6 +350,7 @@ class MainWindow(QMainWindow):
     def _toggle_pore(self, pore_id: int):
         if not self._require_result():
             return
+        self._push_undo()
         for p in self.result.pores:
             if p.id == pore_id:
                 p.excluded = not p.excluded
@@ -333,9 +382,17 @@ class MainWindow(QMainWindow):
         return True
 
     def _on_region_completed(self, polygon):
-        """After any drawing tool finishes, ask what the region represents."""
+        """Apply a completed trace. Adjust-Tube/Plate apply directly; other draw
+        tools ask what the region represents. The active tool stays selected."""
         if not self._ensure_result() or len(polygon) < 3:
-            self._activate_tool(Tool.VIEW)
+            return
+        if self._region_role == "tube":
+            self._push_undo()
+            self._set_tube(polygon, redetect=True)
+            return
+        if self._region_role == "plate":
+            self._push_undo()
+            self._set_plate(polygon)
             return
         menu = QMenu(self)
         act_tube = menu.addAction("Set as sieve tube  (detect pores inside)")
@@ -345,6 +402,8 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         menu.addAction("Cancel")
         chosen = menu.exec(QCursor.pos())
+        if chosen in (act_tube, act_plate, act_pore, act_excl):
+            self._push_undo()
         if chosen == act_tube:
             self._set_tube(polygon, redetect=True)
         elif chosen == act_plate:
@@ -353,7 +412,6 @@ class MainWindow(QMainWindow):
             self._add_pore_from_polygon(polygon)
         elif chosen == act_excl:
             self._exclude_inside(polygon)
-        self._activate_tool(Tool.VIEW)
 
     def _measure_polygon(self, polygon):
         h, w = self.loaded.analysis_gray().shape
@@ -447,6 +505,82 @@ class MainWindow(QMainWindow):
         self.result.image_stats = stats_ops.compute_pore_stats(self.result.pores)
         self.canvas.render_overlays(self.result)
         self.results_panel.set_result(self.result)
+        if self.result is not None and not self.ribbon.isVisible():
+            self.ribbon.show()
+            self.ribbon.place_top_right()
+
+    def _wand_add_pore(self, x: float, y: float):
+        """Magic-wand: flood-fill the dark hole under the click and add it as a pore."""
+        if not self._require_result():
+            return
+        gray = self.loaded.analysis_gray()
+        h, w = gray.shape
+        xi, yi = int(round(x)), int(round(y))
+        if not (0 <= xi < w and 0 <= yi < h):
+            return
+        mask = np.zeros((h + 2, w + 2), np.uint8)
+        flags = 8 | (255 << 8) | cv2.FLOODFILL_MASK_ONLY | cv2.FLOODFILL_FIXED_RANGE
+        tol = 30
+        cv2.floodFill(gray.copy(), mask, (xi, yi), 255, (tol,), (tol,), flags)
+        pore_mask = mask[1:-1, 1:-1] > 0
+        meas = measure_ops.measure_mask(pore_mask, self.calibration)
+        if meas is None or meas.area_px < 2:
+            self.statusBar().showMessage("No hole found under the cursor.")
+            return
+        _, hi = self.params_panel.params().pores.area_bounds_um2()
+        if meas.area_um2 > hi * 3:          # ran into the background, not a pore
+            self.statusBar().showMessage("Region too large — click inside a pore.")
+            return
+        self._push_undo()
+        new_id = max((p.id for p in self.result.pores), default=0) + 1
+        plate_id = self._plate_containing(meas.centroid_px) or (
+            self.result.plates[0].id if self.result.plates else None)
+        self.result.pores.append(PoreMeasurement(
+            id=new_id, area_um2=meas.area_um2, area_px=meas.area_px,
+            perimeter_um=meas.perimeter_um,
+            equivalent_diameter_um=meas.equivalent_diameter_um,
+            centroid_px=meas.centroid_px, eccentricity=meas.eccentricity,
+            solidity=meas.solidity, edge_touching=meas.edge_touching,
+            source=MeasurementSource.MANUAL, polygon=meas.polygon, plate_id=plate_id))
+        self._recompute_and_refresh()
+        self.statusBar().showMessage(f"Pore added ({meas.area_um2:.3f} µm²).")
+
+    # ------------------------------------------------------------------ #
+    # Undo / redo
+    # ------------------------------------------------------------------ #
+    def _snapshot(self):
+        return self.result.model_copy(deep=True) if self.result is not None else None
+
+    def _push_undo(self):
+        self._undo_stack.append(self._snapshot())
+        self._redo_stack.clear()
+        del self._undo_stack[:-50]          # cap history
+        self._update_undo_actions()
+
+    def _apply_state(self, state):
+        self.result = state
+        self.canvas.render_overlays(self.result)
+        self.results_panel.set_result(self.result)
+        self.ribbon.setVisible(self.result is not None)
+        self._update_undo_actions()
+
+    def undo(self):
+        if not self._undo_stack:
+            return
+        self._redo_stack.append(self._snapshot())
+        self._apply_state(self._undo_stack.pop())
+        self.statusBar().showMessage("Undo")
+
+    def redo(self):
+        if not self._redo_stack:
+            return
+        self._undo_stack.append(self._snapshot())
+        self._apply_state(self._redo_stack.pop())
+        self.statusBar().showMessage("Redo")
+
+    def _update_undo_actions(self):
+        self.act_undo.setEnabled(bool(self._undo_stack))
+        self.act_redo.setEnabled(bool(self._redo_stack))
 
     # ------------------------------------------------------------------ #
     # Project / export / batch

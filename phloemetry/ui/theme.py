@@ -62,10 +62,34 @@ QPushButton#Primary:hover {{ background: #1D4ED8; }}
 
 QComboBox, QDoubleSpinBox, QSpinBox, QLineEdit {{
     background: {SURFACE_2}; color: {TEXT}; border: 1px solid {BORDER};
-    border-radius: 6px; padding: 4px 8px; min-height: 22px;
+    border-radius: 6px; padding: 4px 8px; min-height: 26px;
 }}
 QComboBox:focus, QDoubleSpinBox:focus, QSpinBox:focus, QLineEdit:focus {{
     border-color: {PRIMARY};
+}}
+/* Larger, easier-to-hit spin buttons + arrows. */
+QDoubleSpinBox, QSpinBox {{ padding-right: 26px; }}
+QDoubleSpinBox::up-button, QSpinBox::up-button {{
+    subcontrol-origin: border; subcontrol-position: top right;
+    width: 24px; height: 16px; background: {BORDER};
+    border-top-right-radius: 6px; margin: 1px;
+}}
+QDoubleSpinBox::down-button, QSpinBox::down-button {{
+    subcontrol-origin: border; subcontrol-position: bottom right;
+    width: 24px; height: 16px; background: {BORDER};
+    border-bottom-right-radius: 6px; margin: 1px;
+}}
+QDoubleSpinBox::up-button:hover, QSpinBox::up-button:hover,
+QDoubleSpinBox::down-button:hover, QSpinBox::down-button:hover {{ background: {PRIMARY}; }}
+QDoubleSpinBox::up-arrow, QSpinBox::up-arrow {{
+    image: none; width: 0; height: 0;
+    border-left: 6px solid transparent; border-right: 6px solid transparent;
+    border-bottom: 8px solid {TEXT};
+}}
+QDoubleSpinBox::down-arrow, QSpinBox::down-arrow {{
+    image: none; width: 0; height: 0;
+    border-left: 6px solid transparent; border-right: 6px solid transparent;
+    border-top: 8px solid {TEXT};
 }}
 QComboBox::drop-down {{ border: none; width: 18px; }}
 QComboBox QAbstractItemView {{
