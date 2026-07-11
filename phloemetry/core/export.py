@@ -87,10 +87,15 @@ def summary_row(result: ImageAnalysisResult) -> dict:
     s = result.image_stats
     total_plate_area = sum(pl.area_um2 for pl in result.plates)
     porosity = (s.total_pore_area_um2 / total_plate_area) if total_plate_area > 0 else 0.0
+    tube = result.tubes[0] if result.tubes else None
     return {
         "image": Path(result.image_path).name,
         "n_tubes": len(result.tubes),
         "n_plates": len(result.plates),
+        "tube_area_um2": tube.area_um2 if tube else 0.0,
+        "tube_perimeter_um": tube.perimeter_um if tube else 0.0,
+        "tube_equivalent_diameter_um": tube.equivalent_diameter_um if tube else 0.0,
+        "plate_area_um2": total_plate_area,
         "n_pores": s.count,
         "n_pores_excluded": s.excluded_count,
         "total_plate_area_um2": total_plate_area,

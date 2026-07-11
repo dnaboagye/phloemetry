@@ -67,10 +67,10 @@ class ClassicalStrategy(DetectionStrategy):
         tube_mask = segmentation.convex_hull_mask(tube_cell)
 
         # 2. Detect pores ONLY inside the tube (avoids neighbouring-cell false
-        #    positives). Detect on a lightly processed image so pore darkness is
-        #    preserved.
-        pore_gray = preprocessing.denoise(gray_roi, params.preprocessing.denoise_strength) \
-            if params.preprocessing.denoise else gray_roi
+        #    positives). Use a local-contrast image so even the low-contrast pores
+        #    in the darkest plate regions are found.
+        pore_gray = preprocessing.pore_contrast_image(
+            gray_roi, params.preprocessing.denoise_strength if params.preprocessing.denoise else 0.0)
         blob = pore_ops.detect_dark_blob_mask(pore_gray, tube_mask, cal, params.pores)
         pore_labels = pore_ops.extract_pore_labels(blob, cal, params.pores)
         pore_labels = pore_ops.filter_by_shape(pore_labels, cal, params.pores)

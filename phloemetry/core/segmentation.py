@@ -95,7 +95,7 @@ def largest_pore_cluster(pore_mask: np.ndarray, cal: Calibration, bridge_um: flo
 
 
 def _merge_weak_boundaries(cells: np.ndarray, walls: np.ndarray,
-                           wall_frac: float = 0.5) -> np.ndarray:
+                           wall_frac: float = 0.35) -> np.ndarray:
     """Merge adjacent watershed cells whose shared boundary is *not* a bright wall.
 
     Watershed can split one real cell at a narrow dark neck. Since real cells are

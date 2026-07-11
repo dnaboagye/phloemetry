@@ -147,7 +147,7 @@ class SegmentationParams(BaseModel):
     # Sieve-tube element diameters are ~10–50 µm (up to ~50 in lianas); bounds are
     # generous to admit small/large species while rejecting spurious regions.
     min_tube_diameter_um: float = Field(default=6.0, gt=0)
-    max_tube_diameter_um: float = Field(default=80.0, gt=0)
+    max_tube_diameter_um: float = Field(default=50.0, gt=0)
 
     def tube_area_bounds_um2(self) -> tuple[float, float]:
         lo = 3.14159265 * (self.min_tube_diameter_um / 2.0) ** 2

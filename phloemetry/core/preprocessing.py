@@ -54,6 +54,18 @@ def apply_clahe(gray: np.ndarray, clip: float, grid: int) -> np.ndarray:
     return clahe.apply(gray)
 
 
+def pore_contrast_image(gray: np.ndarray, denoise_strength: float = 1.0) -> np.ndarray:
+    """Image tuned for **pore** detection: denoise then boost *local* contrast.
+
+    Sieve pores in the darkest part of a plate have low local contrast; CLAHE
+    normalizes contrast across the field so those pores become detectable, while
+    (unlike background subtraction) preserving that pores are locally dark. Used by
+    both the auto pipeline and the draw-tube-then-detect workflow.
+    """
+    den = denoise(gray, denoise_strength) if denoise_strength > 0 else gray
+    return cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8)).apply(den)
+
+
 def preprocess(gray: np.ndarray, params: PreprocessingParams, cal: Calibration) -> np.ndarray:
     """Run the configured preprocessing chain and return an 8-bit image.
 

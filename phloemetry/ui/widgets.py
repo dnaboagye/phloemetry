@@ -185,13 +185,18 @@ class ResultsPanel(QWidget):
         s = result.image_stats
         total_plate = sum(pl.area_um2 for pl in result.plates)
         porosity = (s.total_pore_area_um2 / total_plate) if total_plate else 0.0
+        tube_area = result.tubes[0].area_um2 if result.tubes else 0.0
+        tube_perim = result.tubes[0].perimeter_um if result.tubes else 0.0
+        plate_area = result.plates[0].area_um2 if result.plates else 0.0
         self.summary.setText(
-            f"<b>{len(result.tubes)}</b> tube(s), <b>{len(result.plates)}</b> plate(s)<br>"
-            f"<b>{s.count}</b> pores ({s.excluded_count} excluded)<br>"
+            f"<b>Sieve tube</b> — cross-sectional area: <b>{tube_area:.2f} µm²</b><br>"
+            f"&nbsp;&nbsp;perimeter: {tube_perim:.2f} µm<br>"
+            f"<b>Sieve plate</b> — cross-sectional area: <b>{plate_area:.2f} µm²</b><br>"
+            f"<hr><b>{s.count}</b> pores ({s.excluded_count} excluded)<br>"
             f"Mean pore area: {s.mean_area_um2:.3f} µm² · median {s.median_area_um2:.3f} · "
             f"SD {s.sd_area_um2:.3f}<br>"
-            f"Total pore area: {s.total_pore_area_um2:.2f} µm²<br>"
-            f"Porosity: <b>{porosity:.3f}</b>")
+            f"Total pore area: {s.total_pore_area_um2:.3f} µm²<br>"
+            f"Porosity (pore area / plate area): <b>{porosity:.3f}</b>")
         self.table.setRowCount(len(result.pores))
         for row, p in enumerate(result.pores):
             self.table.setItem(row, 0, QTableWidgetItem(str(p.id)))
