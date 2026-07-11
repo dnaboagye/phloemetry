@@ -33,15 +33,13 @@ def _radius_px(area_um2: float, cal: Calibration) -> float:
 
 def detect_dark_blob_mask(gray: np.ndarray, region_mask: np.ndarray,
                           cal: Calibration, params: PoreParams) -> np.ndarray:
-    """Return a boolean mask of dark pores within ``region_mask``.
+    """Return a boolean mask of dark sieve-pores within ``region_mask``.
 
-    Two conditions must both hold, which rejects the mid-gray wall/lumen shoulders
-    that a black-tophat alone spuriously flags:
-
-    * **Local darkness**: strong black-tophat response (dark relative to a
-      neighbourhood sized to ``max_diameter_um``).
-    * **Absolute darkness**: the pixel is in the dark class of a global Otsu split
-      (pores are genuinely dark holes, not medium-gray texture).
+    Sieve pores are dark holes smaller than a plate feature, so a **black-tophat**
+    (dark relative to a pore-sized neighbourhood) localizes them regardless of
+    whether the plate face is light or dark. The response is AND-ed with an
+    absolute-darkness gate (dark class of a global Otsu split) to reject the
+    mid-gray wall/lumen shoulders a black-tophat alone would over-flag.
     """
     region = region_mask.astype(bool)
     if not region.any():
@@ -52,7 +50,6 @@ def detect_dark_blob_mask(gray: np.ndarray, region_mask: np.ndarray,
         d_px += 1
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (d_px, d_px))
     blackhat = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, kernel)
-
     vals = blackhat[region]
     if vals.max() == 0:
         return np.zeros(gray.shape, dtype=bool)
@@ -61,34 +58,31 @@ def detect_dark_blob_mask(gray: np.ndarray, region_mask: np.ndarray,
     except ValueError:
         thr = float(vals.mean() + vals.std())
 
-    # Absolute-darkness gate from a global bright/dark Otsu split.
     dark_level, _ = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     is_dark = gray < dark_level
     return (blackhat > thr) & is_dark & region
 
 
 def filter_by_shape(labels: np.ndarray, cal: Calibration, params: PoreParams) -> np.ndarray:
-    """Drop non-pore-like regions (too small/large, or not compact) and relabel.
+    """Drop non-pore-like regions (outside the size range or not compact); relabel.
 
-    Pores are compact, roughly round holes; streaky boundary artifacts have low
-    solidity and are removed here.
+    Uses the literature-based area bounds (from pore diameters) and a solidity
+    floor to remove streaky boundary artifacts and whole-cell holes.
     """
     from skimage.measure import regionprops
 
     if labels.max() == 0:
         return labels
-    min_area_px = params.min_area_um2 / cal.area_um2_per_px2 if cal.area_um2_per_px2 > 0 else 0
-    max_r_px = params.max_diameter_um * cal.px_per_um / 2.0
-    max_area_px = np.pi * (max_r_px * 1.5) ** 2   # allow some slack over the nominal max
+    lo_um2, hi_um2 = params.area_bounds_um2()
+    a2px = cal.area_um2_per_px2 if cal.area_um2_per_px2 > 0 else 1.0
+    min_area_px = lo_um2 / a2px
+    max_area_px = (hi_um2 * 1.5) / a2px    # slack above nominal max diameter
     keep = np.zeros(labels.shape, dtype=np.int32)
     nid = 0
     for p in regionprops(labels):
-        solidity = float(getattr(p, "solidity", 1.0) or 1.0)
-        if p.area < max(1.0, min_area_px):
+        if not (max(1.0, min_area_px) <= p.area <= max_area_px):
             continue
-        if p.area > max_area_px:
-            continue
-        if solidity < 0.6:
+        if float(getattr(p, "solidity", 1.0) or 1.0) < params.min_solidity:
             continue
         nid += 1
         keep[labels == p.label] = nid
@@ -108,7 +102,8 @@ def extract_pore_labels(pore_mask: np.ndarray, cal: Calibration, params: PorePar
         mask = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_CLOSE, k).astype(bool)
 
     # Drop specks below the noise floor.
-    min_area_px = params.min_area_um2 / cal.area_um2_per_px2 if cal.area_um2_per_px2 > 0 else 0
+    lo_um2, _ = params.area_bounds_um2()
+    min_area_px = lo_um2 / cal.area_um2_per_px2 if cal.area_um2_per_px2 > 0 else 0
     if min_area_px > 0:
         labels, n = ndi.label(mask)
         if n:
@@ -123,7 +118,7 @@ def extract_pore_labels(pore_mask: np.ndarray, cal: Calibration, params: PorePar
         return ndi.label(mask)[0].astype(np.int32)
 
     distance = ndi.distance_transform_edt(mask)
-    min_dist = max(2, int(round(_radius_px(max(params.min_area_um2, 1e-9), cal))) or 2)
+    min_dist = max(2, int(round(_radius_px(max(lo_um2, 1e-9), cal))) or 2)
     peaks = peak_local_max(distance, min_distance=min_dist, labels=mask)
     if len(peaks) == 0:
         return ndi.label(mask)[0].astype(np.int32)

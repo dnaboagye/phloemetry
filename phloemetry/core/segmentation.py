@@ -26,6 +26,8 @@ from __future__ import annotations
 import cv2
 import numpy as np
 from scipy import ndimage as ndi
+from skimage.feature import peak_local_max
+from skimage.segmentation import watershed
 
 from .schema import Calibration, SegmentationParams
 
@@ -92,30 +94,145 @@ def largest_pore_cluster(pore_mask: np.ndarray, cal: Calibration, bridge_um: flo
     return pore_mask & (labels == best_lab)
 
 
+def _merge_weak_boundaries(cells: np.ndarray, walls: np.ndarray,
+                           wall_frac: float = 0.5) -> np.ndarray:
+    """Merge adjacent watershed cells whose shared boundary is *not* a bright wall.
+
+    Watershed can split one real cell at a narrow dark neck. Since real cells are
+    separated only by bright walls, we merge any two adjacent labels whose common
+    border lies mostly off the (dilated) wall mask. This recombines artificial
+    splits while keeping genuinely wall-separated neighbours distinct.
+    """
+    n = int(cells.max())
+    if n <= 1:
+        return cells
+    parent = np.arange(n + 1)
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    wall_d = cv2.dilate(walls.astype(np.uint8), k) > 0
+
+    keys, walls_on = [], []
+    for dy, dx in ((0, 1), (1, 0)):
+        a = cells[: cells.shape[0] - dy, : cells.shape[1] - dx]
+        b = cells[dy:, dx:]
+        wd = wall_d[: wall_d.shape[0] - dy, : wall_d.shape[1] - dx] | wall_d[dy:, dx:]
+        m = (a != b) & (a > 0) & (b > 0)
+        aa, bb = a[m], b[m]
+        keys.append(np.minimum(aa, bb).astype(np.int64) * (n + 1) + np.maximum(aa, bb))
+        walls_on.append(wd[m])
+    if not keys:
+        return cells
+    allk = np.concatenate(keys)
+    allw = np.concatenate(walls_on).astype(np.float64)
+    uk, inv = np.unique(allk, return_inverse=True)
+    tot = np.bincount(inv)
+    wsum = np.bincount(inv, weights=allw)
+    for key, frac in zip(uk, wsum / np.maximum(tot, 1)):
+        if frac < wall_frac:
+            ra, rb = find(int(key // (n + 1))), find(int(key % (n + 1)))
+            if ra != rb:
+                parent[max(ra, rb)] = min(ra, rb)
+    lut = np.array([find(i) for i in range(n + 1)], dtype=np.int32)
+    return lut[cells]
+
+
+def segment_cells(gray: np.ndarray, cal: Calibration, params: SegmentationParams) -> np.ndarray:
+    """Partition the field into cells separated by the bright walls.
+
+    A distance-transform watershed with fine seeds splits dark space (including
+    cells connected through wall gaps), then artificial splits are recombined by
+    merging cells whose shared boundary is not a bright wall.
+    """
+    walls = segment_walls(gray, cal)
+    nonwall = ~walls
+    dist = ndi.distance_transform_edt(nonwall)
+    min_sep = max(8, int(round(0.5 * params.min_tube_diameter_um * cal.px_per_um)))
+    peaks = peak_local_max(dist, min_distance=min_sep, labels=nonwall)
+    if len(peaks) == 0:
+        return ndi.label(nonwall)[0].astype(np.int32)
+    seed_mask = np.zeros(gray.shape, dtype=bool)
+    seed_mask[tuple(peaks.T)] = True
+    markers, _ = ndi.label(seed_mask)
+    cells = watershed(-dist, markers, mask=nonwall).astype(np.int32)
+    return _merge_weak_boundaries(cells, walls)
+
+
+def central_cell(cells: np.ndarray, cal: Calibration, params: SegmentationParams) -> np.ndarray | None:
+    """Return the filled mask of the most central plausibly-sized cell (the tube).
+
+    The sieve tube is the central cell, so we take the cell at the image centre
+    (or, if that point falls on a wall, the in-size-range cell whose centroid is
+    nearest the centre).
+    """
+    h, w = cells.shape
+    lo_px, hi_px = (a / cal.area_um2_per_px2 for a in params.tube_area_bounds_um2()) \
+        if cal.area_um2_per_px2 > 0 else (0.0, float("inf"))
+    cy0, cx0 = h / 2.0, w / 2.0
+    diag = float(np.hypot(h, w))
+
+    best_comp, best_score = None, -1.0
+    for lab in range(1, int(cells.max()) + 1):
+        comp = cells == lab
+        area = int(comp.sum())
+        if area == 0 or not (lo_px <= area <= hi_px):
+            continue
+        # Skip the surrounding background / partial cells at the frame edge; a
+        # complete sieve tube is fully within the field of view.
+        if _touches_border(comp):
+            continue
+        ys, xs = np.nonzero(comp)
+        dist_c = np.hypot(ys.mean() - cy0, xs.mean() - cx0) / diag
+        # Prefer large, central cells (the sieve tube dominates the frame centre).
+        score = area * float(np.exp(-2.0 * dist_c))
+        if score > best_score:
+            best_comp, best_score = comp, score
+    if best_comp is None:
+        return None
+    return ndi.binary_fill_holes(best_comp)
+
+
+def _scaled_hull(mask: np.ndarray, factor: float) -> np.ndarray:
+    """Convex hull of ``mask`` scaled about its centroid by ``factor`` (filled)."""
+    ys, xs = np.nonzero(mask)
+    if len(xs) < 3:
+        return mask.astype(bool)
+    pts = np.column_stack([xs, ys]).astype(np.int32)
+    hull = cv2.convexHull(pts).reshape(-1, 2).astype(np.float64)
+    c = hull.mean(axis=0)
+    scaled = ((hull - c) * factor + c).astype(np.int32)
+    out = np.zeros(mask.shape, dtype=np.uint8)
+    cv2.fillConvexPoly(out, scaled, 1)
+    return out.astype(bool)
+
+
 def find_tube_cell(gray: np.ndarray, cluster_pore_mask: np.ndarray,
                    cal: Calibration, params: SegmentationParams) -> np.ndarray | None:
-    """Return the filled mask of the sieve tube enclosing the given pore field.
+    """Return a **complete** (convex) sieve-tube mask enclosing the pore field.
 
-    Prefers the bright-wall cell that best contains the pore cluster, but only if
-    it is a clean, enclosed cell (does not touch the image border and is not an
-    implausibly large merged background region). Otherwise falls back to a dilated
-    convex hull of the pore cluster — a sane, user-editable starting outline.
+    Sieve tubes image as complete ovals/polygons (never arcs), so the result is
+    always a filled convex shape, clamped to plausible tube sizes:
+
+    1. If a clean bright-wall cell contains the pore field (does not touch the
+       border and its area is within the tube size range), use that cell's convex
+       hull — this recovers the true cell outline when walls form a closed loop.
+    2. Otherwise (walls broken / cell opens to the image edge), scale the convex
+       hull of the pore field up to a plausible tube area. This guarantees a
+       complete, correctly-sized starting outline the user can refine.
     """
     if not cluster_pore_mask.any():
         return None
 
-    hull = convex_hull_mask(cluster_pore_mask)
-    r = max(1, int(round(0.6 * cal.px_per_um)))
-    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
-    fallback = cv2.dilate(hull.astype(np.uint8), k).astype(bool)
+    lo_px, hi_px = (a / cal.area_um2_per_px2 for a in params.tube_area_bounds_um2()) \
+        if cal.area_um2_per_px2 > 0 else (0.0, float("inf"))
 
     walls = segment_walls(gray, cal)
-    nonwall = ~walls
-    labels, n = ndi.label(nonwall)
-    if n == 0:
-        return fallback
-
-    # Cell overlapping the cluster the most.
+    labels, n = ndi.label(~walls)
     best_mask, best_overlap = None, 0.0
     for lab in range(1, n + 1):
         comp = labels == lab
@@ -123,11 +240,14 @@ def find_tube_cell(gray: np.ndarray, cluster_pore_mask: np.ndarray,
         if overlap > best_overlap:
             best_mask, best_overlap = comp, overlap
 
-    if best_mask is None:
-        return fallback
-    filled = ndi.binary_fill_holes(best_mask)
-    frac = filled.sum() / filled.size
-    # Reject if the "cell" is actually background merged through wall gaps.
-    if _touches_border(best_mask) or frac > 0.5:
-        return fallback
-    return filled
+    if best_mask is not None and not _touches_border(best_mask):
+        hull = convex_hull_mask(ndi.binary_fill_holes(best_mask))
+        if lo_px <= hull.sum() <= hi_px:
+            return hull
+
+    # Fallback: scale the pore-field hull to a plausible tube size.
+    field_hull = convex_hull_mask(cluster_pore_mask)
+    field_area = max(1.0, float(field_hull.sum()))
+    target = min(max(field_area * 1.6, lo_px), hi_px) if hi_px > lo_px else field_area * 1.6
+    factor = max(1.0, (target / field_area) ** 0.5)
+    return _scaled_hull(field_hull, factor)

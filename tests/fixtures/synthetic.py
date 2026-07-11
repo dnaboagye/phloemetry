@@ -48,10 +48,10 @@ def make_synthetic_plate(
     um_per_px: float = 0.02,
     field_um: tuple[float, float] = (24.0, 20.0),
     tube_radius_um: float = 7.0,
-    wall_thickness_um: float = 0.8,
+    wall_thickness_um: float = 1.6,
     pores: list[PoreSpec] | None = None,
     databar_um: float = 1.5,
-    noise_sigma: float = 3.0,
+    noise_sigma: float = 2.5,
     shading: bool = True,
     seed: int = 0,
 ) -> SyntheticPlate:
@@ -91,7 +91,7 @@ def make_synthetic_plate(
         img[:h_img][m] = 14.0
 
     if shading:
-        grad = np.linspace(-12, 12, w)[None, :] + np.linspace(-8, 8, h_img)[:, None]
+        grad = np.linspace(-7, 7, w)[None, :] + np.linspace(-5, 5, h_img)[:, None]
         img[:h_img] += grad
     if noise_sigma > 0:
         img += rng.normal(0, noise_sigma, size=img.shape)

@@ -57,30 +57,27 @@ class ClassicalStrategy(DetectionStrategy):
     def detect(self, gray_roi: np.ndarray, cal: Calibration, params: AnalysisParams) -> DetectionOutput:
         pre = preprocessing.preprocess(gray_roi, params.preprocessing, cal)
 
-        # 1. Dark pores across the whole ROI. Detect on a *lightly* processed image
-        #    (denoise only) so the pores' absolute darkness is preserved — full
-        #    preprocessing flattens the plate interior and hides the pores.
+        # 1. Find the central sieve tube from cell geometry (walls partition the
+        #    field into cells; the central one is the tube). Its convex hull is a
+        #    complete oval/polygon, as sieve tubes always image completely.
+        cells = segmentation.segment_cells(pre, cal, params.segmentation)
+        tube_cell = segmentation.central_cell(cells, cal, params.segmentation)
+        if tube_cell is None or not tube_cell.any():
+            return DetectionOutput(plates=[], tubes=[], preprocessed=pre)
+        tube_mask = segmentation.convex_hull_mask(tube_cell)
+
+        # 2. Detect pores ONLY inside the tube (avoids neighbouring-cell false
+        #    positives). Detect on a lightly processed image so pore darkness is
+        #    preserved.
         pore_gray = preprocessing.denoise(gray_roi, params.preprocessing.denoise_strength) \
             if params.preprocessing.denoise else gray_roi
-        whole = np.ones(pore_gray.shape, dtype=bool)
-        blob = pore_ops.detect_dark_blob_mask(pore_gray, whole, cal, params.pores)
-        labels_all = pore_ops.extract_pore_labels(blob, cal, params.pores)
-        labels_all = pore_ops.filter_by_shape(labels_all, cal, params.pores)
-        pore_mask_all = labels_all > 0
+        blob = pore_ops.detect_dark_blob_mask(pore_gray, tube_mask, cal, params.pores)
+        pore_labels = pore_ops.extract_pore_labels(blob, cal, params.pores)
+        pore_labels = pore_ops.filter_by_shape(pore_labels, cal, params.pores)
 
-        # 2. Lock onto the largest pore field (the central sieve plate) and the
-        #    tube cell that encloses it. Bridge just enough to merge one plate's
-        #    pores without merging separate fields.
-        bridge_um = 0.8 * params.pores.max_diameter_um
-        cluster = segmentation.largest_pore_cluster(pore_mask_all, cal, bridge_um)
-        tube_mask = segmentation.find_tube_cell(pre, cluster, cal, params.segmentation)
-        if tube_mask is None or not tube_mask.any():
-            return DetectionOutput(plates=[], tubes=[], preprocessed=pre)
-
-        # 3. Pores inside the tube; plate defaults to the pore field's convex hull.
-        pores_in_tube = pore_mask_all & tube_mask
-        pore_labels = pore_ops.extract_pore_labels(pores_in_tube, cal, params.pores)
-        plate_mask = segmentation.convex_hull_mask(pores_in_tube) & tube_mask
+        # 3. Plate defaults to the convex hull of the detected pores (the porous
+        #    end-wall region), clipped to the tube.
+        plate_mask = segmentation.convex_hull_mask(pore_labels > 0) & tube_mask
         if not plate_mask.any():
             plate_mask = tube_mask
 

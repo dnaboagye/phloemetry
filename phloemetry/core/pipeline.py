@@ -35,11 +35,12 @@ class UncalibratedError(ValueError):
 def _filter_pore(m: measure_ops.RegionMeasurement, params: AnalysisParams) -> tuple[bool, str]:
     """Return (excluded, reason) for a measured pore under the current params."""
     p = params.pores
+    lo_um2, hi_um2 = p.area_bounds_um2()
     if p.exclude_edge and m.edge_touching:
         return True, "edge-touching (partial)"
-    if m.area_um2 < p.min_area_um2:
+    if m.area_um2 < lo_um2:
         return True, "below min area"
-    if p.max_area_um2 is not None and m.area_um2 > p.max_area_um2:
+    if m.area_um2 > hi_um2:
         return True, "above max area"
     if m.solidity < p.min_solidity:
         return True, "below min solidity"

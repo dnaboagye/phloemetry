@@ -111,26 +111,48 @@ class PreprocessingParams(BaseModel):
 
 
 class PoreParams(BaseModel):
-    min_area_um2: float = Field(default=0.02, ge=0.0,
-        description="Reject blobs smaller than this (noise floor).")
+    # Sieve-pore size bounds. Literature equivalent diameters span ~0.1–15 µm
+    # across species (soybean ~0.4, bean ~1.5, squash ~6 µm); defaults cover the
+    # common woody/herbaceous range while rejecting noise and whole-cell holes.
+    min_diameter_um: float = Field(default=0.15, gt=0,
+        description="Smallest credible sieve-pore diameter (literature floor).")
+    max_diameter_um: float = Field(default=4.0, gt=0,
+        description="Largest expected sieve-pore diameter; sizes the dark-blob "
+                    "detector. Typical angiosperms ~0.4–2 µm; raise to ~10–15 for "
+                    "large-pored species (e.g. Cucurbita ~6 µm).")
+    min_area_um2: Optional[float] = Field(default=None,
+        description="Override min area (µm²). If None, derived from min_diameter_um.")
     max_area_um2: Optional[float] = Field(default=None,
-        description="Reject blobs larger than this (merged regions), None = no cap.")
-    max_diameter_um: float = Field(default=3.0, gt=0,
-        description="Approx. largest pore diameter; sizes the dark-blob detector.")
+        description="Override max area (µm²). If None, derived from max_diameter_um.")
     exclude_edge: bool = True
-    min_solidity: float = Field(default=0.0, ge=0.0, le=1.0)
+    min_solidity: float = Field(default=0.5, ge=0.0, le=1.0)
     watershed: bool = Field(default=True,
         description="Split touching pores by distance-transform watershed.")
     close_um: float = Field(default=0.05, ge=0.0,
         description="Morphological closing radius to bridge broken pore rims, µm.")
 
+    def area_bounds_um2(self) -> tuple[float, float]:
+        """Effective (min, max) pore area in µm², from diameters or overrides."""
+        lo = self.min_area_um2 if self.min_area_um2 is not None \
+            else 3.14159265 * (self.min_diameter_um / 2.0) ** 2
+        hi = self.max_area_um2 if self.max_area_um2 is not None \
+            else 3.14159265 * (self.max_diameter_um / 2.0) ** 2
+        return float(lo), float(hi)
+
 
 class SegmentationParams(BaseModel):
     detect_databar: bool = True
-    min_plate_area_um2: float = Field(default=1.0, ge=0.0)
-    min_tube_area_um2: float = Field(default=1.0, ge=0.0)
     single_tube: bool = Field(default=True,
         description="Keep only the one central sieve tube (the pore-bearing cell).")
+    # Sieve-tube element diameters are ~10–50 µm (up to ~50 in lianas); bounds are
+    # generous to admit small/large species while rejecting spurious regions.
+    min_tube_diameter_um: float = Field(default=6.0, gt=0)
+    max_tube_diameter_um: float = Field(default=80.0, gt=0)
+
+    def tube_area_bounds_um2(self) -> tuple[float, float]:
+        lo = 3.14159265 * (self.min_tube_diameter_um / 2.0) ** 2
+        hi = 3.14159265 * (self.max_tube_diameter_um / 2.0) ** 2
+        return float(lo), float(hi)
 
 
 class AnalysisParams(BaseModel):
