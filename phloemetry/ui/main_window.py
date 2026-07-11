@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QDockWidget,
     QFileDialog,
+    QInputDialog,
     QMainWindow,
     QMenu,
     QMessageBox,
@@ -118,6 +119,7 @@ class MainWindow(QMainWindow):
         self._act("Save to project", filemenu, self.save_to_project, "Ctrl+S")
         filemenu.addSeparator()
         self._act("Analyze folder into project…", filemenu, self.annotate_into_project)
+        self._act("Review annotations…", filemenu, self.review_annotations, "Ctrl+R")
         self._act("Export training dataset…", filemenu, self.export_training_data)
         filemenu.addSeparator()
         self._act("Export results…", filemenu, self.export_results, "Ctrl+E")
@@ -274,6 +276,23 @@ class MainWindow(QMainWindow):
         self.cal_panel.set_metadata_available(
             meta is not None, f"{meta.um_per_px:.5g} µm/px" if meta else "")
         self.setWindowTitle(f"Phloemetry — {Path(path).name}")
+
+        # If this image already has a saved annotation in the project, load it for
+        # review instead of a blank canvas.
+        saved = self.project.load_result(Path(path).stem) if self.project is not None else None
+        if saved is not None:
+            self.result = saved
+            self.calibration = saved.calibration
+            self.canvas.calibration = self.calibration
+            self.cal_panel.show_calibration(self.calibration)
+            self.canvas.render_overlays(self.result)
+            self.results_panel.set_result(self.result)
+            self.ribbon.show()
+            self.ribbon.place_top_right()
+            self.statusBar().showMessage(
+                f"Loaded saved annotation — {self.result.image_stats.count} pore(s). "
+                "Review and correct, then Save to project.")
+            return
         msg = "; ".join(self.loaded.warnings) or "Image loaded."
         self.statusBar().showMessage(msg)
 
@@ -662,6 +681,39 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ #
     # Phase 2: training-data pipeline
     # ------------------------------------------------------------------ #
+    def review_annotations(self):
+        """List the project's saved annotations and open one for review."""
+        if self.project is None:
+            self.open_project()
+            if self.project is None:
+                return
+        results = self.project.all_results()
+        if not results:
+            QMessageBox.information(
+                self, "No annotations",
+                "This project has no saved annotations yet.\n"
+                "Use 'Analyze folder into project…' first.")
+            return
+        items, self._review_map = [], {}
+        for r in sorted(results, key=lambda r: Path(r.image_path).name):
+            name = Path(r.image_path).name
+            missing = "" if Path(r.image_path).exists() else "  [image missing]"
+            label = (f"{name}  —  {r.image_stats.count} pores, "
+                     f"{len(r.tubes)} tube{missing}")
+            items.append(label)
+            self._review_map[label] = r.image_path
+        choice, ok = QInputDialog.getItem(
+            self, "Review annotations",
+            f"{len(items)} annotated image(s). Pick one to open:", items, 0, False)
+        if not ok or not choice:
+            return
+        path = self._review_map[choice]
+        if not Path(path).exists():
+            QMessageBox.warning(self, "Image missing",
+                               f"The original micrograph was not found:\n{path}")
+            return
+        self._load_path(path)
+
     def annotate_into_project(self):
         """Analyze a folder and save each result as a reviewable project annotation."""
         folder = QFileDialog.getExistingDirectory(self, "Folder of micrographs to annotate")
