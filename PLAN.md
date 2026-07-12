@@ -71,7 +71,11 @@ Living document. Checkboxes reflect current state; update as work lands.
       plain annotations folder). Existing `*_result.json` annotations reused
       directly (no separate import needed — they are already the project schema).
 - [x] Dataset stats (pore size distribution, per-image counts, calibration mix). +4 tests.
-- [ ] Annotation QC view in the GUI: list verified vs auto items; per-image completeness.
+- [x] Annotation QC view in the GUI: dockable panel listing every annotation with a
+      reviewed/not-reviewed marker + counts; open on double-click. Opening an image
+      restores its saved annotation; "Review annotations…" picker.
+- [x] Containment invariants enforced in edits: pore ⊂ plate ⊂ tube (reject out-of-
+      plate pore adds; clip plate to tube; drop pores outside a redrawn plate).
 
 ## Phase 3 — Trainable model (swappable with classical)
 - [ ] Pore instance model (Cellpose fine-tune or U-Net + watershed); plate/tube

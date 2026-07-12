@@ -7,6 +7,7 @@ makes the panels trivially testable.
 
 from __future__ import annotations
 
+from PySide6.QtGui import QColor
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -18,6 +19,8 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -273,3 +276,57 @@ class ResultsPanel(QWidget):
             self.table.setItem(row, 1, QTableWidgetItem(f"{p.area_um2:.3f}"))
             self.table.setItem(row, 2, QTableWidgetItem(f"{p.equivalent_diameter_um:.3f}"))
             self.table.setItem(row, 3, QTableWidgetItem("yes" if p.excluded else ""))
+
+
+class AnnotationQCPanel(QWidget):
+    """Persistent list of the project's annotations with a reviewed marker.
+
+    Shows every saved annotation with its pore/tube counts and whether it has been
+    reviewed. Selecting a row opens that image for review.
+    """
+
+    open_requested = Signal(str)       # image_path
+    refresh_requested = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        lay = QVBoxLayout(self)
+        self.summary = QLabel("No project attached.")
+        self.summary.setWordWrap(True)
+        lay.addWidget(self.summary)
+
+        self.list = QListWidget()
+        self.list.itemDoubleClicked.connect(
+            lambda it: self.open_requested.emit(it.data(Qt.UserRole)))
+        lay.addWidget(self.list)
+
+        row = QHBoxLayout()
+        open_btn = QPushButton("Open selected")
+        open_btn.clicked.connect(self._open_selected)
+        refresh_btn = QPushButton("Refresh")
+        refresh_btn.clicked.connect(self.refresh_requested)
+        row.addWidget(open_btn)
+        row.addWidget(refresh_btn)
+        lay.addLayout(row)
+
+    def _open_selected(self):
+        it = self.list.currentItem()
+        if it is not None:
+            self.open_requested.emit(it.data(Qt.UserRole))
+
+    def set_items(self, items: list[dict]):
+        """items: dicts with keys path, name, n_pores, n_tubes, reviewed, missing."""
+        self.list.clear()
+        n_reviewed = sum(1 for i in items if i["reviewed"])
+        self.summary.setText(
+            f"<b>{n_reviewed}</b> reviewed / <b>{len(items)}</b> annotated. "
+            "Double-click to open for review." if items
+            else "No annotations yet. Use File → Analyze folder into project.")
+        for i in sorted(items, key=lambda d: d["name"]):
+            mark = "✓" if i["reviewed"] else "○"
+            miss = "  [image missing]" if i.get("missing") else ""
+            it = QListWidgetItem(
+                f"{mark}  {i['name']}   —   {i['n_pores']} pores, {i['n_tubes']} tube{miss}")
+            it.setData(Qt.UserRole, i["path"])
+            it.setForeground(QColor("#4ADE80") if i["reviewed"] else QColor("#8A94A6"))
+            self.list.addItem(it)

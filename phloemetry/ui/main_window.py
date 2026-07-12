@@ -58,7 +58,7 @@ from ..core.schema import (
 from .canvas import MicrographCanvas, Tool
 from .icons import tool_icon
 from .ribbon import FloatingToolRibbon
-from .widgets import CalibrationPanel, ParamsPanel, ResultsPanel
+from .widgets import AnnotationQCPanel, CalibrationPanel, ParamsPanel, ResultsPanel
 
 _IMAGE_FILTER = "Micrographs (*.tif *.tiff *.png *.jpg *.jpeg *.bmp)"
 
@@ -88,6 +88,7 @@ class MainWindow(QMainWindow):
         self.cal_panel = CalibrationPanel()
         self.params_panel = ParamsPanel()
         self.results_panel = ResultsPanel()
+        self.qc_panel = AnnotationQCPanel()
         self._build_docks()
         self._build_menu_and_toolbars()
         self._build_edit_ribbon()
@@ -108,6 +109,14 @@ class MainWindow(QMainWindow):
         rdock = QDockWidget("Results", self)
         rdock.setWidget(self.results_panel)
         self.addDockWidget(Qt.RightDockWidgetArea, rdock)
+
+        qcdock = QDockWidget("Annotations (QC)", self)
+        qcdock.setWidget(self.qc_panel)
+        self.addDockWidget(Qt.RightDockWidgetArea, qcdock)
+        self.tabifyDockWidget(rdock, qcdock)   # share the lower-right space
+        rdock.raise_()
+        self.qc_panel.open_requested.connect(self._qc_open)
+        self.qc_panel.refresh_requested.connect(self._refresh_qc)
 
     def _build_menu_and_toolbars(self):
         m = self.menuBar()
@@ -190,8 +199,8 @@ class MainWindow(QMainWindow):
             ("Delete pore — click a pore to remove", Tool.DELETE_PORE, "delete"),
             ("Exclude pore — click to include/exclude", Tool.EXCLUDE_PORE, "exclude"),
             ("Add pore (magic wand) — click a hole", Tool.ADD_PORE_WAND, "brush"),
-            ("Adjust tube — click a polygon around the tube", Tool.ADJUST_TUBE, "polygon"),
-            ("Adjust plate — click a polygon around the plate", Tool.ADJUST_PLATE, "ellipse"),
+            ("Adjust tube — click a polygon around the tube", Tool.ADJUST_TUBE, "tube_adj"),
+            ("Adjust plate — click a polygon around the plate", Tool.ADJUST_PLATE, "plate_adj"),
         ]
         for tip, tool, icon in specs:
             act = QAction(tool_icon(icon), tip, self, checkable=True)
@@ -409,11 +418,9 @@ class MainWindow(QMainWindow):
         if not self._ensure_result() or len(polygon) < 3:
             return
         if self._region_role == "tube":
-            self._push_undo()
             self._set_tube(polygon, redetect=True)
             return
         if self._region_role == "plate":
-            self._push_undo()
             self._set_plate(polygon)
             return
         menu = QMenu(self)
@@ -424,8 +431,6 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         menu.addAction("Cancel")
         chosen = menu.exec(QCursor.pos())
-        if chosen in (act_tube, act_plate, act_pore, act_excl):
-            self._push_undo()
         if chosen == act_tube:
             self._set_tube(polygon, redetect=True)
         elif chosen == act_plate:
@@ -445,6 +450,7 @@ class MainWindow(QMainWindow):
         meas = self._measure_polygon(polygon)
         if meas is None:
             return
+        self._push_undo()
         self.result.tubes = [TubeMeasurement(
             id=1, area_um2=meas.area_um2, perimeter_um=meas.perimeter_um,
             equivalent_diameter_um=meas.equivalent_diameter_um,
@@ -468,21 +474,42 @@ class MainWindow(QMainWindow):
         self._recompute_and_refresh()
 
     def _set_plate(self, polygon):
+        # Containment: the sieve plate must sit within the sieve tube.
+        polygon = self._clip_polygon_to_tube(polygon)
         meas = self._measure_polygon(polygon)
         if meas is None:
+            self.statusBar().showMessage("Plate must lie within the sieve tube.")
             return
+        self._push_undo()
         self.result.plates = [PlateMeasurement(
             id=1, area_um2=meas.area_um2, perimeter_um=meas.perimeter_um,
             centroid_px=meas.centroid_px, source=MeasurementSource.MANUAL,
             tube_id=1, polygon=meas.polygon)]
+        # Containment: every pore must lie within the plate — drop those outside.
+        kept = [p for p in self.result.pores if self._plate_containing(p.centroid_px) == 1]
+        removed = len(self.result.pores) - len(kept)
+        self.result.pores = kept
         for p in self.result.pores:
             p.plate_id = 1
         self._recompute_and_refresh()
+        msg = "Plate set."
+        if removed:
+            msg += f" Removed {removed} pore(s) outside the plate."
+        self.statusBar().showMessage(msg)
 
     def _add_pore_from_polygon(self, polygon):
         meas = self._measure_polygon(polygon)
         if meas is None:
             return
+        ok, why = self._pore_location_ok(meas.centroid_px)
+        if not ok:
+            self.statusBar().showMessage(why)
+            return
+        self._push_undo()
+        self._append_pore(meas)
+        self._recompute_and_refresh()
+
+    def _append_pore(self, meas):
         new_id = max((p.id for p in self.result.pores), default=0) + 1
         plate_id = self._plate_containing(meas.centroid_px) or (
             self.result.plates[0].id if self.result.plates else None)
@@ -493,9 +520,9 @@ class MainWindow(QMainWindow):
             centroid_px=meas.centroid_px, eccentricity=meas.eccentricity,
             solidity=meas.solidity, edge_touching=meas.edge_touching,
             source=MeasurementSource.MANUAL, polygon=meas.polygon, plate_id=plate_id))
-        self._recompute_and_refresh()
 
     def _exclude_inside(self, polygon):
+        self._push_undo()
         contour = np.array([[int(x), int(y)] for x, y in polygon], dtype=np.int32)
         n = 0
         for p in self.result.pores:
@@ -516,7 +543,39 @@ class MainWindow(QMainWindow):
                     return pl.id
         return None
 
+    def _in_polygon(self, polygon, point) -> bool:
+        if len(polygon) < 3:
+            return False
+        c = np.array([[int(x), int(y)] for x, y in polygon], dtype=np.int32)
+        return cv2.pointPolygonTest(c, (float(point[0]), float(point[1])), False) >= 0
+
+    def _pore_location_ok(self, centroid) -> tuple[bool, str]:
+        """A pore must lie within the plate (if defined), else within the tube."""
+        if self.result.plates:
+            if self._plate_containing(centroid) is None:
+                return False, "Pore must be inside the sieve plate."
+        elif self.result.tubes:
+            if not self._in_polygon(self.result.tubes[0].polygon, centroid):
+                return False, "Pore must be inside the sieve tube."
+        return True, ""
+
+    def _clip_polygon_to_tube(self, polygon):
+        """Intersect a polygon with the sieve tube so the plate stays within it."""
+        if not self.result.tubes or len(self.result.tubes[0].polygon) < 3:
+            return polygon
+        h, w = self.loaded.analysis_gray().shape
+        pmask = measure_ops.polygon_to_mask(polygon, (h, w))
+        tmask = measure_ops.polygon_to_mask(self.result.tubes[0].polygon, (h, w))
+        inter = pmask & tmask
+        if not inter.any():
+            return polygon
+        m = measure_ops.measure_mask(inter, self.calibration)
+        return m.polygon if m else polygon
+
     def _recompute_and_refresh(self):
+        # Any recompute follows a manual edit, so mark the result reviewed.
+        if self.result is not None:
+            self.result.reviewed = True
         # Recompute per-plate stats and the image-level aggregate from current pores.
         by_plate: dict[int, list[PoreMeasurement]] = {}
         for p in self.result.pores:
@@ -553,17 +612,12 @@ class MainWindow(QMainWindow):
         if meas.area_um2 > hi * 3:          # ran into the background, not a pore
             self.statusBar().showMessage("Region too large — click inside a pore.")
             return
+        ok, why = self._pore_location_ok(meas.centroid_px)
+        if not ok:
+            self.statusBar().showMessage(why)
+            return
         self._push_undo()
-        new_id = max((p.id for p in self.result.pores), default=0) + 1
-        plate_id = self._plate_containing(meas.centroid_px) or (
-            self.result.plates[0].id if self.result.plates else None)
-        self.result.pores.append(PoreMeasurement(
-            id=new_id, area_um2=meas.area_um2, area_px=meas.area_px,
-            perimeter_um=meas.perimeter_um,
-            equivalent_diameter_um=meas.equivalent_diameter_um,
-            centroid_px=meas.centroid_px, eccentricity=meas.eccentricity,
-            solidity=meas.solidity, edge_touching=meas.edge_touching,
-            source=MeasurementSource.MANUAL, polygon=meas.polygon, plate_id=plate_id))
+        self._append_pore(meas)
         self._recompute_and_refresh()
         self.statusBar().showMessage(f"Pore added ({meas.area_um2:.3f} µm²).")
 
@@ -618,6 +672,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Project error", str(e))
             return
         self.statusBar().showMessage(f"Project attached: {path}")
+        self._refresh_qc()
 
     def save_to_project(self):
         if self.result is None or self.loaded is None:
@@ -631,6 +686,7 @@ class MainWindow(QMainWindow):
                                       self.loaded.width, self.loaded.height, self.calibration)
         ann = self.project.save_result(self.result)
         self.statusBar().showMessage(f"Saved calibration + result to {ann}")
+        self._refresh_qc()
 
     def export_results(self):
         if self.result is None or self.loaded is None:
@@ -714,6 +770,34 @@ class MainWindow(QMainWindow):
             return
         self._load_path(path)
 
+    def _qc_open(self, path: str):
+        if not Path(path).exists():
+            QMessageBox.warning(self, "Image missing",
+                               f"The original micrograph was not found:\n{path}")
+            return
+        self._load_path(path)
+
+    @staticmethod
+    def _is_reviewed(r) -> bool:
+        if getattr(r, "reviewed", False):
+            return True
+        items = list(r.pores) + list(r.tubes) + list(r.plates)
+        return any(getattr(x, "source", None) and x.source.value != "auto" for x in items)
+
+    def _refresh_qc(self):
+        """Rebuild the QC list from the attached project's annotations."""
+        if self.project is None:
+            self.qc_panel.set_items([])
+            return
+        items = []
+        for r in self.project.all_results():
+            items.append({
+                "path": r.image_path, "name": Path(r.image_path).name,
+                "n_pores": r.image_stats.count, "n_tubes": len(r.tubes),
+                "reviewed": self._is_reviewed(r), "missing": not Path(r.image_path).exists(),
+            })
+        self.qc_panel.set_items(items)
+
     def annotate_into_project(self):
         """Analyze a folder and save each result as a reviewable project annotation."""
         folder = QFileDialog.getExistingDirectory(self, "Folder of micrographs to annotate")
@@ -748,6 +832,7 @@ class MainWindow(QMainWindow):
                "ground truth), then use 'Export training dataset…'.")
         if failures:
             msg += "\n\nFailed:\n" + "\n".join(failures[:12])
+        self._refresh_qc()
         QMessageBox.information(self, "Annotations saved", msg)
 
     def export_training_data(self):

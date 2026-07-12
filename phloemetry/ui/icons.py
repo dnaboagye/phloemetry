@@ -119,6 +119,35 @@ def _text(p):
     p.drawText(QRectF(0, 0, _S, _S), Qt.AlignCenter, "A")
 
 
+def _two_line_label(p, top: str, bottom: str, shape: str):
+    # Faint region shape for context, then a bold two-line label on top.
+    pen = p.pen()
+    faint = QColor(pen.color())
+    faint.setAlpha(70)
+    p.setPen(QPen(faint, 1.4))
+    if shape == "polygon":
+        _polygon(p)
+    else:
+        _ellipse(p)
+    p.setPen(pen)
+    f = p.font()
+    f.setBold(True)
+    f.setPixelSize(9)
+    p.setFont(f)
+    p.drawText(QRectF(0, 2, _S, _S / 2), Qt.AlignCenter, top)
+    f.setPixelSize(8)
+    p.setFont(f)
+    p.drawText(QRectF(0, _S / 2 - 1, _S, _S / 2), Qt.AlignCenter, bottom)
+
+
+def _tube_adj(p):
+    _two_line_label(p, "Tube", "Adj", "polygon")
+
+
+def _plate_adj(p):
+    _two_line_label(p, "Plate", "Adj", "ellipse")
+
+
 def _arrow(p):
     p.drawLine(QPointF(6, 20), QPointF(19, 7))
     head = QPolygonF([QPointF(19, 7), QPointF(13, 8.5), QPointF(17.5, 13)])
@@ -131,7 +160,7 @@ _PAINTERS = {
     "hand": _hand, "zoom": _zoom, "scalebar": _scalebar, "delete": _delete,
     "exclude": _exclude, "polygon": _polygon, "ellipse": _ellipse, "brush": _brush,
     "lasso": _lasso, "line": _line, "polyline": _polyline, "angle": _angle,
-    "text": _text, "arrow": _arrow,
+    "text": _text, "arrow": _arrow, "tube_adj": _tube_adj, "plate_adj": _plate_adj,
 }
 
 

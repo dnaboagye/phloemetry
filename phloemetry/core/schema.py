@@ -273,5 +273,7 @@ class ImageAnalysisResult(BaseModel):
     # Image-level aggregate over all included pores (across all plates):
     image_stats: PoreStats = Field(default_factory=PoreStats)
     warnings: list[str] = Field(default_factory=list)
+    # True once a human has reviewed/edited this result (for annotation QC).
+    reviewed: bool = False
 
     model_config = {"protected_namespaces": ()}
