@@ -78,12 +78,17 @@ Living document. Checkboxes reflect current state; update as work lands.
       plate pore adds; clip plate to tube; drop pores outside a redrawn plate).
 
 ## Phase 3 — Trainable model (swappable with classical)
-- [ ] Pore instance model (Cellpose fine-tune or U-Net + watershed); plate/tube
-      semantic model.
-- [ ] Training scripts (PyTorch) reading `ground_truth/` + `masks/`.
-- [ ] Export to ONNX; `ModelStrategy` runs via ONNX Runtime (offline).
-- [ ] `models/model_card.json` (metrics, training set hash, params).
-- [ ] Benchmark model vs classical on held-out annotations.
+- [x] Pore model: fully-convolutional **U-Net** (`ml/unet.py`) + seed/watershed
+      instance extraction (`pores.pores_from_probability`).
+- [x] Training script (PyTorch) reading the exported dataset (`ml/train.py`);
+      BCE+Dice, val Dice, best-checkpoint, ONNX export.
+- [x] Export to ONNX; `ModelStrategy` runs via ONNX Runtime, offline, with tiling
+      (`ml/predictor.OnnxPredictor`). Tube/plate still from robust pore-clustering.
+- [x] `model_card.json` (arch, epochs, best val Dice, train/val counts, provenance).
+- [x] CLI `phloemetry train` + `--model`; GUI Analysis tab model picker. See docs/ML.md.
+      6 tests (ONNX predictor, ModelStrategy, full pipeline, tiling) — no torch needed.
+- [ ] Train a real model once enough annotations are reviewed; benchmark vs classical.
+- [ ] (Future) boundary channel + dedicated plate/tube models (masks already exported).
 
 ## Phase 4 — Packaging
 - [ ] PyInstaller build green on Windows and macOS (spec already in `packaging/`).

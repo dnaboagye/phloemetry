@@ -27,9 +27,9 @@ dependencies = [
 
 [project.optional-dependencies]
 gui = ["PySide6>=6.6"]
-ml = ["onnxruntime>=1.17"]          # Phase 3 inference (training extras kept out of the shipped app)
-train = ["torch>=2.2", "cellpose>=3.0"]  # Phase 3 training (developer machines only)
-dev = ["pytest>=8.0", "pytest-cov>=4.1", "ruff>=0.3"]
+ml = ["onnxruntime>=1.17"]          # Phase 3 inference (shipped app; lean + offline)
+train = ["torch>=2.2"]              # Phase 3 training (developer machines only; U-Net)
+dev = ["pytest>=8.0", "pytest-cov>=4.1", "ruff>=0.3", "onnxruntime>=1.17", "onnx>=1.15"]
 
 [project.scripts]
 phloemetry = "phloemetry.cli:main"

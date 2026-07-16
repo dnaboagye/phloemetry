@@ -215,12 +215,14 @@ def segment_pores_in_region(clahe_gray: np.ndarray, raw_gray: np.ndarray,
 
 
 def filter_pores(labels: np.ndarray, raw_gray: np.ndarray,
-                 cal: Calibration, params: PoreParams) -> np.ndarray:
-    """Keep pore-like regions (size, compactness, and **depth**); relabel.
+                 cal: Calibration, params: PoreParams, *, apply_depth: bool = True) -> np.ndarray:
+    """Keep pore-like regions (size, compactness, and optionally **depth**); relabel.
 
     ``depth`` is the local darkness of the region on the *raw* image (a black-tophat
-    at the max-pore scale): true holes are deep, soft shadows are shallow. This is
-    what distinguishes a real pore from a surface shadow.
+    at the max-pore scale): true holes are deep, soft shadows are shallow — the key
+    shadow/hole discriminator for the classical detector. For the model-based
+    detector, learned pore-ness already gates candidates, so ``apply_depth=False``
+    keeps only the size/compactness checks.
     """
     if labels.max() == 0:
         return labels
@@ -229,18 +231,61 @@ def filter_pores(labels: np.ndarray, raw_gray: np.ndarray,
     min_area_px = lo_um2 / a2px
     max_area_px = (hi_um2 * 1.5) / a2px
 
-    depth_map = cv2.morphologyEx(raw_gray, cv2.MORPH_BLACKHAT,
-                                 _kernel(_max_pore_kernel_px(cal, params)))
+    depth_map = (cv2.morphologyEx(raw_gray, cv2.MORPH_BLACKHAT,
+                                  _kernel(_max_pore_kernel_px(cal, params)))
+                 if apply_depth else None)
+    props = (regionprops(labels, intensity_image=depth_map) if apply_depth
+             else regionprops(labels))
 
     keep = np.zeros(labels.shape, dtype=np.int32)
     nid = 0
-    for p in regionprops(labels, intensity_image=depth_map):
+    for p in props:
         if not (max(1.0, min_area_px) <= p.area <= max_area_px):
             continue
         if float(getattr(p, "solidity", 1.0) or 1.0) < params.min_solidity:
             continue
-        if float(p.intensity_mean) < params.min_depth:   # shallow → shadow
+        if apply_depth and float(p.intensity_mean) < params.min_depth:   # shallow → shadow
             continue
         nid += 1
         keep[labels == p.label] = nid
     return keep
+
+
+def pores_from_probability(prob: np.ndarray, region_mask: np.ndarray,
+                           cal: Calibration, params: PoreParams) -> np.ndarray:
+    """Segment pore instances from a learned foreground **probability** map.
+
+    Mirrors :func:`segment_pores_in_region` but treats ``prob`` (high = pore) as the
+    signal instead of image darkness: threshold to a foreground mask, seed one
+    marker per pore at probability maxima (spaced ~one pore radius apart), and
+    watershed on the probability surface so touching pores separate. Size/shape
+    filtering is applied; the depth filter is skipped because the model already
+    learned pore-ness.
+    """
+    from skimage.feature import peak_local_max
+
+    region = region_mask.astype(bool)
+    fg = (prob >= 0.5) & region
+    if not fg.any():
+        return np.zeros(prob.shape, dtype=np.int32)
+
+    dist = ndi.distance_transform_edt(fg)
+    dvals = dist[fg]
+    typ_r = max(2.0, float(np.percentile(dvals, 75))) if dvals.size else 2.0
+
+    smoothed = ndi.gaussian_filter(prob.astype(np.float32), sigma=max(1.0, 0.6 * typ_r))
+    smoothed = np.where(region, smoothed, 0.0)
+    coords = peak_local_max(smoothed, min_distance=max(2, int(round(typ_r))), labels=region)
+    if len(coords):
+        coords = coords[fg[coords[:, 0], coords[:, 1]]]
+
+    if len(coords) == 0:
+        labels = ndi.label(fg)[0].astype(np.int32)
+    else:
+        seed = np.zeros(prob.shape, dtype=bool)
+        seed[coords[:, 0], coords[:, 1]] = True
+        markers, _ = ndi.label(seed)
+        basins = watershed(-smoothed, markers, mask=fg)
+        labels = np.where(fg, basins, 0).astype(np.int32)
+
+    return filter_pores(labels, None, cal, params, apply_depth=False)

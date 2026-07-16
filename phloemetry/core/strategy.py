@@ -92,23 +92,56 @@ class ClassicalStrategy(DetectionStrategy):
 
 
 class ModelStrategy(DetectionStrategy):
-    """Placeholder for the Phase 3 trainable model (U-Net / Cellpose via ONNX).
+    """Trained-model detection (Phase 3).
 
-    Kept in the tree from the start so the strategy toggle and data schema are
-    designed for it. Raises a clear error until a model is wired in.
+    A predictor produces a per-pixel pore-foreground probability; pores are then
+    extracted from it exactly as the classical strategy extracts them from a
+    dark-blob mask, and the tube is found by the same robust pore-clustering. So
+    only the *pore evidence* is learned — the tube/plate geometry stays consistent
+    with the classical path.
+
+    ``model_name`` is the path to a trained ``.onnx`` model. A predictor may also
+    be injected directly (used by tests and custom detectors).
     """
 
     name = DetectionStrategyName.MODEL
 
-    def __init__(self, model_name: Optional[str] = None):
+    def __init__(self, model_name: Optional[str] = None, predictor=None):
         self.model_name = model_name
+        self._predictor = predictor
+
+    def _get_predictor(self):
+        if self._predictor is not None:
+            return self._predictor
+        if not self.model_name:
+            raise ValueError(
+                "No model selected. Train a model with 'phloemetry train', then "
+                "choose it in the Analysis tab (or pass --model).")
+        from ..ml.predictor import OnnxPredictor
+        self._predictor = OnnxPredictor(self.model_name)
+        return self._predictor
 
     def detect(self, gray_roi: np.ndarray, cal: Calibration, params: AnalysisParams) -> DetectionOutput:
-        raise NotImplementedError(
-            "Model-based detection is planned for Phase 3. Train a model from your "
-            "accumulated annotations, then select the 'model' strategy. Use "
-            "'classical' until then."
-        )
+        predictor = self._get_predictor()
+        pre = preprocessing.preprocess(gray_roi, params.preprocessing, cal)
+
+        prob = predictor.predict(gray_roi)                 # learned pore-foreground
+        pore_mask_all = prob >= 0.5
+
+        barrier = segmentation.thick_walls(pre, cal, min_thickness_um=1.0)
+        cluster = segmentation.largest_pore_cluster(
+            pore_mask_all, cal, bridge_um=1.5, barrier=barrier)
+        tube_mask = segmentation.find_tube_cell(pre, cluster, cal, params.segmentation)
+        if tube_mask is None or not tube_mask.any():
+            return DetectionOutput(plates=[], tubes=[], preprocessed=pre)
+
+        pore_labels = pore_ops.pores_from_probability(prob, tube_mask, cal, params.pores)
+        plate_mask = segmentation.convex_hull_mask(pore_labels > 0) & tube_mask
+        if not plate_mask.any():
+            plate_mask = tube_mask
+
+        det = PlateDetection(plate_mask=plate_mask, tube_mask=tube_mask, pore_labels=pore_labels)
+        return DetectionOutput(plates=[det], tubes=[tube_mask], preprocessed=pre)
 
 
 def get_strategy(params: AnalysisParams) -> DetectionStrategy:

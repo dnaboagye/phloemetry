@@ -33,7 +33,15 @@ from .core import (
     load_results_from_dir,
 )
 from .core.imageio import SUPPORTED_SUFFIXES
+from .core.schema import DetectionStrategyName
 from .version import __version__
+
+
+def _apply_model(params: AnalysisParams, model_path: str | None) -> AnalysisParams:
+    if model_path:
+        params.strategy = DetectionStrategyName.MODEL
+        params.model_name = model_path
+    return params
 
 
 def _iter_images(inputs: list[str]):
@@ -58,7 +66,7 @@ def cmd_info(args) -> int:
 
 
 def cmd_analyze(args) -> int:
-    params = AnalysisParams()
+    params = _apply_model(AnalysisParams(), args.model)
     if args.no_edge_exclude:
         params.pores.exclude_edge = False
     if args.min_pore_area is not None:
@@ -100,10 +108,11 @@ def cmd_annotate(args) -> int:
     root = Path(args.project)
     proj = Project.open(root) if (root / "project.json").exists() else Project.create(root)
     cal = calibration_from_um_per_px(args.um_per_px) if args.um_per_px else None
+    params = _apply_model(AnalysisParams(), args.model)
     n = 0
     for f in _iter_images(args.inputs):
         try:
-            result = analyze_file(f, calibration=cal)
+            result = analyze_file(f, calibration=cal, params=params)
         except UncalibratedError as e:
             print(f"SKIP {f.name}: {e}", file=sys.stderr)
             continue
@@ -143,6 +152,21 @@ def cmd_dataset(args) -> int:
     return 0
 
 
+def cmd_train(args) -> int:
+    """Train the pore-segmentation model from a dataset (requires torch)."""
+    from .ml.train import train_model
+    try:
+        card = train_model(args.dataset, args.output, epochs=args.epochs,
+                           batch_size=args.batch_size, crop=args.crop)
+    except RuntimeError as e:            # torch missing / dataset problem
+        print(str(e), file=sys.stderr)
+        return 1
+    print(f"\nTrained model: {Path(args.output) / 'model.onnx'} "
+          f"(best val Dice = {card.get('best_val_dice')})\n"
+          f"Use it: phloemetry analyze <images> --model {Path(args.output) / 'model.onnx'} -o out/")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="phloemetry",
                                 description="SEM sieve tube / sieve plate morphometry (batch).")
@@ -157,6 +181,8 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--min-pore-area", type=float, default=None, help="Min pore area (µm²).")
     a.add_argument("--no-edge-exclude", action="store_true",
                    help="Keep edge-touching pores in statistics.")
+    a.add_argument("--model", default=None,
+                   help="Path to a trained .onnx model (uses model-based detection).")
     a.set_defaults(func=cmd_analyze)
 
     i = sub.add_parser("info", help="Print size, databar, and embedded calibration.")
@@ -169,7 +195,17 @@ def build_parser() -> argparse.ArgumentParser:
     an.add_argument("--project", required=True, help="Project directory (created if absent).")
     an.add_argument("--um-per-px", type=float, default=None,
                     help="Override calibration (µm/px). Default: read from metadata.")
+    an.add_argument("--model", default=None, help="Path to a trained .onnx model.")
     an.set_defaults(func=cmd_annotate)
+
+    tr = sub.add_parser("train",
+                        help="Train the pore model from a dataset (needs phloemetry[train]).")
+    tr.add_argument("dataset", help="Dataset dir from 'phloemetry dataset'.")
+    tr.add_argument("-o", "--output", default="phloemetry_model", help="Model output dir.")
+    tr.add_argument("--epochs", type=int, default=100)
+    tr.add_argument("--batch-size", type=int, default=8)
+    tr.add_argument("--crop", type=int, default=256)
+    tr.set_defaults(func=cmd_train)
 
     ds = sub.add_parser("dataset",
                         help="Export a training dataset from a project or annotations folder.")
