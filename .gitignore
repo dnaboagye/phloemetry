@@ -42,3 +42,7 @@ sample_images/*.tiff
 # Icon build intermediates (the .icns/.ico are committed; these are regenerable)
 packaging/icons/*.iconset/
 packaging/icons/icon_1024.png
+
+# Scratch spreadsheet exports / Excel lock files (kept on disk, not in git)
+/TT2.xlsx
+~$*.xlsx
