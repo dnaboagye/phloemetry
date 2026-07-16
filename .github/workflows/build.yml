@@ -12,6 +12,11 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# Creating/uploading a Release needs write access to repo contents; the default
+# GITHUB_TOKEN is read-only, which fails the "Attach to release" step on tags.
+permissions:
+  contents: write
+
 env:
   PYTHON_VERSION: "3.12"          # project requires >=3.10,<3.13
 
