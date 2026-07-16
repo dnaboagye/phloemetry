@@ -102,7 +102,13 @@ def train_model(dataset_dir: str | Path, out_dir: str | Path, *,
     if not train_names:
         raise ValueError(f"No training images in {dataset_dir}/splits.json")
 
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    if torch.cuda.is_available():
+        device = "cuda"
+    elif getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
+        device = "mps"                      # Apple Silicon GPU (Metal)
+    else:
+        device = "cpu"
+    print(f"training on: {device}")
     tr = DataLoader(PoreDataset(dataset_dir, train_names, crop, True),
                     batch_size=batch_size, shuffle=True, drop_last=False)
     va = DataLoader(PoreDataset(dataset_dir, val_names, crop, False),
@@ -136,7 +142,7 @@ def train_model(dataset_dir: str | Path, out_dir: str | Path, *,
         model.load_state_dict(best_state)
 
     onnx_path = out_dir / "model.onnx"
-    _export_onnx(model, device, onnx_path)
+    _export_onnx(model.to("cpu"), "cpu", onnx_path)     # export on CPU for portability
 
     card = {
         "name": out_dir.name,
@@ -170,7 +176,11 @@ def _export_onnx(model, device, path: Path):
     import torch
     model.eval()
     dummy = torch.zeros(1, 1, 256, 256, device=device)
-    torch.onnx.export(
-        model, dummy, str(path), input_names=["x"], output_names=["y"],
-        opset_version=13,
-        dynamic_axes={"x": {2: "H", 3: "W"}, "y": {2: "H", 3: "W"}})
+    kwargs = dict(input_names=["x"], output_names=["y"], opset_version=13,
+                  dynamic_axes={"x": {2: "H", 3: "W"}, "y": {2: "H", 3: "W"}})
+    try:
+        # Legacy (TorchScript) exporter — avoids the onnxscript dependency that the
+        # new dynamo exporter pulls in on torch >= 2.x.
+        torch.onnx.export(model, dummy, str(path), dynamo=False, **kwargs)
+    except TypeError:
+        torch.onnx.export(model, dummy, str(path), **kwargs)
