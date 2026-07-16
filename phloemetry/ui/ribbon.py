@@ -7,9 +7,9 @@ of the canvas once analysis runs and can be dragged anywhere within the window.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QSize, Qt
+from PySide6.QtCore import QPoint, QSize, Qt, Signal
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QToolButton
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QToolButton
 
 
 class FloatingToolRibbon(QFrame):
@@ -64,3 +64,56 @@ class FloatingToolRibbon(QFrame):
     def mouseReleaseEvent(self, event):
         self._drag_offset = None
         self.setCursor(Qt.OpenHandCursor)
+
+
+class NavRibbon(QFrame):
+    """Fixed bottom-right ribbon for annotation save/navigation.
+
+    A single open image gets just **Save**. When a project is active the ribbon
+    also offers **Previous / Next / Save and next**, so the user can work down the
+    QC list. Saving marks the annotation reviewed in the QC panel.
+    """
+
+    save_requested = Signal()
+    save_next_requested = Signal()
+    prev_requested = Signal()
+    next_requested = Signal()
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setObjectName("NavRibbon")
+        self.setStyleSheet(
+            "#NavRibbon{background:#171C24;border:1px solid #2A323D;border-radius:10px;}"
+            "QPushButton{background:#1E2530;border:1px solid #2A323D;border-radius:6px;"
+            "padding:6px 10px;font-weight:600;}"
+            "QPushButton:hover{border-color:#2563EB;}"
+            "QPushButton#Primary{background:#2563EB;border-color:#2563EB;color:white;}")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(8, 6, 8, 6)
+        lay.setSpacing(6)
+
+        self.btn_prev = QPushButton("◀ Previous")
+        self.btn_prev.clicked.connect(self.prev_requested)
+        self.btn_next = QPushButton("Next ▶")
+        self.btn_next.clicked.connect(self.next_requested)
+        self.btn_save = QPushButton("Save")
+        self.btn_save.setObjectName("Primary")
+        self.btn_save.clicked.connect(self.save_requested)
+        self.btn_save_next = QPushButton("Save and next ▶")
+        self.btn_save_next.setObjectName("Primary")
+        self.btn_save_next.clicked.connect(self.save_next_requested)
+        for b in (self.btn_prev, self.btn_next, self.btn_save, self.btn_save_next):
+            lay.addWidget(b)
+        self.set_project_mode(False)
+
+    def set_project_mode(self, in_project: bool):
+        """Project: Previous/Next/Save/Save-and-next. Single image: Save only."""
+        for b in (self.btn_prev, self.btn_next, self.btn_save_next):
+            b.setVisible(in_project)
+        self.adjustSize()
+
+    def place_bottom_right(self, margin: int = 14):
+        self.adjustSize()
+        p = self.parent()
+        self.move(max(margin, p.width() - self.width() - margin),
+                  max(margin, p.height() - self.height() - margin))

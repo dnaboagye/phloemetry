@@ -144,8 +144,8 @@ def export_excel(result: ImageAnalysisResult, path: str | Path) -> Path:
 # User-facing Excel report (single image = one sheet; project = Summary + per image)
 # --------------------------------------------------------------------------- #
 _IMG_COLS = ["ImageID", "Tube Area (µm²)", "Plate Area (µm²)", "Number of Pores",
-             "Porosity", "Mean Pore Area (µm²)", "Min Pore Area (µm²)",
-             "Max Pore Area (µm²)", "Median Pore Area (µm²)"]
+             "Total Pore Area (µm²)", "Porosity", "Mean Pore Area (µm²)",
+             "Min Pore Area (µm²)", "Max Pore Area (µm²)", "Median Pore Area (µm²)"]
 _PORE_COLS = ["Pore Label", "Pore Area (µm²)"]
 
 
@@ -164,6 +164,7 @@ def _image_summary(result: ImageAnalysisResult) -> dict:
         "Tube Area (µm²)": round(tube_area, 4),
         "Plate Area (µm²)": round(plate_area, 4),
         "Number of Pores": s.count,
+        "Total Pore Area (µm²)": round(s.total_pore_area_um2, 4),
         "Porosity": round(porosity, 4),
         "Mean Pore Area (µm²)": round(s.mean_area_um2, 4),
         "Min Pore Area (µm²)": round(s.min_area_um2, 4),
@@ -331,7 +332,7 @@ def export_project_pdf(results, path: str | Path) -> Path:
     pdf.set_font("Helvetica", "", 9)
     pdf.cell(0, 6, f"{len(results)} image(s)", ln=1)
     pdf.ln(2)
-    widths = [78, 26, 26, 20, 18, 30, 26, 26, 30]
+    widths = [62, 24, 24, 18, 27, 16, 26, 24, 24, 27]   # one per _IMG_COLS entry
     headers = _IMG_COLS
 
     def header():

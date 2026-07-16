@@ -20,6 +20,9 @@ def main(argv: list[str] | None = None) -> int:
             f"({e})\n")
         return 1
 
+    from PySide6.QtGui import QIcon
+
+    from ..paths import logo_path
     from .main_window import MainWindow
     from .theme import DARK_QSS
 
@@ -27,6 +30,8 @@ def main(argv: list[str] | None = None) -> int:
     app.setApplicationName("Phloemetry")
     app.setOrganizationName("Phloemetry")
     app.setStyleSheet(DARK_QSS)
+    if logo_path().exists():
+        app.setWindowIcon(QIcon(str(logo_path())))
     win = MainWindow()
     win.show()
     return app.exec()

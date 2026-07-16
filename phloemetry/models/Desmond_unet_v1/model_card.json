@@ -1,0 +1,16 @@
+{
+  "name": "Desmond_unet_v1",
+  "app_version": "0.1.0",
+  "created_utc": "2026-07-16T01:47:04.672055+00:00",
+  "arch": "unet",
+  "base_channels": 32,
+  "input": "1x1xHxW float [0,1]",
+  "output": "pore foreground probability (sigmoid)",
+  "epochs": 150,
+  "crop": 256,
+  "lr": 0.001,
+  "n_train": 89,
+  "n_val": 22,
+  "best_val_dice": 0.9287,
+  "dataset_dir": "Sample Measurements"
+}

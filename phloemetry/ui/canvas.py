@@ -57,7 +57,8 @@ class Tool(Enum):
     SCALEBAR = auto()
     DELETE_PORE = auto()
     EXCLUDE_PORE = auto()
-    ADD_PORE_WAND = auto()  # magic-wand: click a hole to add it
+    ADD_PORE_WAND = auto()   # magic-wand: click a hole to add it
+    ADD_PORE_POLYGON = auto()  # click a polygon around a pore to add it
     ADJUST_TUBE = auto()    # trace to replace the sieve tube
     ADJUST_PLATE = auto()   # trace to replace the sieve plate
     DRAW_POLYGON = auto()
@@ -79,7 +80,7 @@ _DRAW_TOOLS = {Tool.DRAW_POLYGON, Tool.DRAW_FREEHAND, Tool.DRAW_ELLIPSE, Tool.DR
 _MAGNETIC_TOOLS = {Tool.DRAW_MAGNETIC}
 # Polygon (click-vertices, double-click to close) is used by the polygon tool and
 # the adjust-tube / adjust-plate tools (which set the region role directly).
-_POLYGON_TOOLS = {Tool.DRAW_POLYGON, Tool.ADJUST_TUBE, Tool.ADJUST_PLATE}
+_POLYGON_TOOLS = {Tool.DRAW_POLYGON, Tool.ADD_PORE_POLYGON, Tool.ADJUST_TUBE, Tool.ADJUST_PLATE}
 
 
 def _numpy_to_qpixmap(arr: np.ndarray) -> QPixmap:
@@ -100,6 +101,7 @@ class MicrographCanvas(QGraphicsView):
     pore_wand_requested = Signal(float, float)   # magic-wand add pore at (x, y)
     region_completed = Signal(list)          # [(x, y), ...] image-pixel polygon
     status = Signal(str)
+    resized = Signal()                       # so overlaid ribbons can reposition
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -239,6 +241,7 @@ class MicrographCanvas(QGraphicsView):
         # regardless of when the image was loaded relative to the window sizing.
         if self._pixmap_item is not None and not getattr(self, "_user_zoomed", False):
             self.fitInView(self._pixmap_item, Qt.KeepAspectRatio)
+        self.resized.emit()
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Escape:
@@ -518,6 +521,7 @@ _HINTS = {
     Tool.DELETE_PORE: "Delete pore: click a pore to remove it.",
     Tool.EXCLUDE_PORE: "Toggle exclude: click a pore to include/exclude it.",
     Tool.ADD_PORE_WAND: "Add pore (magic wand): click a dark hole to add it.",
+    Tool.ADD_PORE_POLYGON: "Add pore (polygon): click vertices around a pore, double-click to close.",
     Tool.ADJUST_TUBE: "Adjust tube: click vertices around the tube, double-click to close.",
     Tool.ADJUST_PLATE: "Adjust plate: click vertices around the plate, double-click to close.",
     Tool.DRAW_POLYGON: "Polygon: click vertices, double-click to finish.",

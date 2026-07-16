@@ -140,6 +140,16 @@ def _two_line_label(p, top: str, bottom: str, shape: str):
     p.drawText(QRectF(0, _S / 2 - 1, _S, _S / 2), Qt.AlignCenter, bottom)
 
 
+def _add_pore_poly(p):
+    # Polygon outline with a filled dark dot in the middle (a pore) + a small plus.
+    _polygon(p)
+    p.setBrush(QBrush(p.pen().color()))
+    p.drawEllipse(QRectF(11, 11, 4, 4))
+    p.setBrush(Qt.NoBrush)
+    p.drawLine(QPointF(19, 6), QPointF(19, 11))
+    p.drawLine(QPointF(16.5, 8.5), QPointF(21.5, 8.5))
+
+
 def _tube_adj(p):
     _two_line_label(p, "Tube", "Adj", "polygon")
 
@@ -161,6 +171,7 @@ _PAINTERS = {
     "exclude": _exclude, "polygon": _polygon, "ellipse": _ellipse, "brush": _brush,
     "lasso": _lasso, "line": _line, "polyline": _polyline, "angle": _angle,
     "text": _text, "arrow": _arrow, "tube_adj": _tube_adj, "plate_adj": _plate_adj,
+    "add_pore_poly": _add_pore_poly,
 }
 
 

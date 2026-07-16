@@ -27,14 +27,14 @@ phloemetry dataset my_project -o my_dataset
 
 # 2. Train (needs a GPU for reasonable speed; developer machine):
 pip install 'phloemetry[train]'
-phloemetry train my_dataset -o my_model --epochs 100
+phloemetry train my_dataset -o Desmond_unet_v1 --epochs 100
 
 # 3. Use the trained model:
-phloemetry analyze "new_images" --model my_model/model.onnx -o out/
+phloemetry analyze "new_images" --model Desmond_unet_v1/model.onnx -o out/
 #   or in the GUI: Analysis tab → Strategy = model → Choose model (.onnx)…
 ```
 
-`phloemetry train` writes `my_model/model.onnx` and `my_model/model_card.json`
+`phloemetry train` writes `Desmond_unet_v1/model.onnx` and `Desmond_unet_v1/model_card.json`
 (architecture, epochs, best validation Dice, train/val counts, provenance).
 
 ## Data contract

@@ -38,3 +38,7 @@ sample_images/*.tiff
 
 # PyInstaller
 *.manifest
+
+# Icon build intermediates (the .icns/.ico are committed; these are regenerable)
+packaging/icons/*.iconset/
+packaging/icons/icon_1024.png

@@ -66,7 +66,7 @@ from ..core.schema import (
 )
 from .canvas import MicrographCanvas, Tool
 from .icons import tool_icon
-from .ribbon import FloatingToolRibbon
+from .ribbon import FloatingToolRibbon, NavRibbon
 from .widgets import AnnotationQCPanel, CalibrationPanel, ParamsPanel, ResultsPanel
 
 _IMAGE_FILTER = "Micrographs (*.tif *.tiff *.png *.jpg *.jpeg *.bmp)"
@@ -239,6 +239,7 @@ class MainWindow(QMainWindow):
             ("Delete pore — click a pore to remove", Tool.DELETE_PORE, "delete"),
             ("Exclude pore — click to include/exclude", Tool.EXCLUDE_PORE, "exclude"),
             ("Add pore (magic wand) — click a hole", Tool.ADD_PORE_WAND, "brush"),
+            ("Add pore (polygon) — draw a pore outline", Tool.ADD_PORE_POLYGON, "add_pore_poly"),
             ("Adjust tube — click a polygon around the tube", Tool.ADJUST_TUBE, "tube_adj"),
             ("Adjust plate — click a polygon around the plate", Tool.ADJUST_PLATE, "plate_adj"),
         ]
@@ -250,6 +251,67 @@ class MainWindow(QMainWindow):
             self._tool_actions[tool] = act
             self.ribbon.add_action(act)
         self.ribbon.hide()
+
+        # Fixed bottom-right ribbon: save / navigate annotations.
+        self.nav_ribbon = NavRibbon(self.canvas)
+        self.nav_ribbon.save_requested.connect(self._nav_save)
+        self.nav_ribbon.save_next_requested.connect(self._nav_save_next)
+        self.nav_ribbon.prev_requested.connect(lambda: self._nav_go(-1))
+        self.nav_ribbon.next_requested.connect(lambda: self._nav_go(+1))
+        self.canvas.resized.connect(self.nav_ribbon.place_bottom_right)
+        self.nav_ribbon.hide()
+
+    # ------------------------------------------------------------------ #
+    # Annotation save / navigation (bottom-right ribbon, keyed to the QC list)
+    # ------------------------------------------------------------------ #
+    def _nav_paths(self) -> list[str]:
+        """Project image paths in the same order the QC panel lists them."""
+        if self.project is None:
+            return []
+        return [r.image_path for r in
+                sorted(self.project.all_results(), key=lambda r: Path(r.image_path).name)]
+
+    def _update_nav_ribbon(self):
+        in_project = len(self._nav_paths()) > 1
+        self.nav_ribbon.set_project_mode(in_project)
+        if self.loaded is not None:
+            self.nav_ribbon.show()
+            self.nav_ribbon.place_bottom_right()
+        else:
+            self.nav_ribbon.hide()
+
+    def _nav_save(self):
+        """Save the current annotation and mark it reviewed in the QC list."""
+        if self.result is None or self.loaded is None:
+            QMessageBox.information(self, "Nothing to save", "Analyze an image first.")
+            return
+        self.result.reviewed = True      # pressing Save = "I have reviewed this"
+        self.save_to_project()           # persists + refreshes the QC panel
+
+    def _nav_save_next(self):
+        self._nav_save()
+        self._nav_go(+1)
+
+    def _nav_go(self, delta: int):
+        paths = self._nav_paths()
+        if not paths or self.loaded is None:
+            return
+        cur = str(Path(self.loaded.path).resolve())
+        idx = next((i for i, p in enumerate(paths)
+                    if str(Path(p).resolve()) == cur), None)
+        if idx is None:
+            idx = 0 if delta > 0 else len(paths) - 1
+            j = idx
+        else:
+            j = idx + delta
+        if not (0 <= j < len(paths)):
+            self.statusBar().showMessage(
+                "Start of the list." if delta < 0 else "End of the list.")
+            return
+        if not Path(paths[j]).exists():
+            self.statusBar().showMessage(f"Image missing: {Path(paths[j]).name}")
+            return
+        self._load_path(paths[j])
 
     def _act(self, text, target, slot, shortcut=None):
         act = QAction(text, self)
@@ -277,7 +339,8 @@ class MainWindow(QMainWindow):
         # Adjust Tube/Plate reuse the magnetic-lasso interaction but pre-set the role
         # so completing the trace applies directly (no popup).
         self._region_role = {Tool.ADJUST_TUBE: "tube",
-                             Tool.ADJUST_PLATE: "plate"}.get(tool)
+                             Tool.ADJUST_PLATE: "plate",
+                             Tool.ADD_PORE_POLYGON: "pore"}.get(tool)
         self._tool_actions[tool].setChecked(True)
         self.canvas.set_tool(tool)
 
@@ -308,6 +371,7 @@ class MainWindow(QMainWindow):
         self.ribbon.hide()
         self.act_analyze.setEnabled(True)          # image loaded → analysis available
         self.params_panel.analyze_btn.setEnabled(True)
+        self._update_nav_ribbon()
         base = self.loaded.rgb if self.loaded.rgb is not None else self.loaded.gray
         # Feed the databar-free grayscale to the magnetic lasso's edge engine.
         self.canvas.set_image(base, gray_for_livewire=self.loaded.analysis_gray())
@@ -464,6 +528,9 @@ class MainWindow(QMainWindow):
             return
         if self._region_role == "plate":
             self._set_plate(polygon)
+            return
+        if self._region_role == "pore":
+            self._add_pore_from_polygon(polygon)
             return
         menu = QMenu(self)
         act_tube = menu.addAction("Set as sieve tube  (detect pores inside)")
@@ -925,6 +992,7 @@ class MainWindow(QMainWindow):
                 "reviewed": self._is_reviewed(r), "missing": not Path(r.image_path).exists(),
             })
         self.qc_panel.set_items(items)
+        self._update_nav_ribbon()
 
     def annotate_into_project(self):
         """Analyze a folder and save each result as a reviewable project annotation."""

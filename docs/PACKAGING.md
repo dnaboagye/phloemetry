@@ -25,8 +25,14 @@ macOS artifact on macOS (ideally in CI with a matrix).
   spec pins `QtCore/QtGui/QtWidgets` and excludes unused Qt modules to cut size.
 - **scikit-image / scipy / OpenCV** pull in large native deps. Use
   `opencv-python-headless` (already the runtime dep) to avoid a second Qt copy.
-- **Lazy data files**: none required for Phase 1 (no bundled models). Phase 3
-  models ship as `.onnx` added via the spec's `datas`.
+- **Bundled model**: the spec's `datas` ships `phloemetry/models/` (the built-in
+  `Desmond_unet_v1` model) and `phloemetry/resources/` (the logo), preserving the
+  `phloemetry/` prefix so `phloemetry.paths` finds them under `sys._MEIPASS` in the
+  frozen app. So the trained model is **inside** the `.app`/`.exe` and appears as a
+  built-in "model" option — no separate download. ONNX Runtime is bundled too
+  (torch is excluded — it is training-only).
+- **App icon**: `packaging/icons/Phloemetry.icns` (macOS `BUNDLE`) and
+  `Phloemetry.ico` (Windows `EXE`), generated from `phloemetry/resources/logo.png`.
 - **Startup**: `phloemetry.ui.app:main` is the entry point.
 
 ## macOS specifics
@@ -64,16 +70,40 @@ macOS artifact on macOS (ideally in CI with a matrix).
 - CI matrix: `{windows-latest, macos-13 (Intel), macos-14 (Apple Silicon)}`.
 - Artifacts: `Phloemetry-<version>-<os>-<arch>.{dmg,exe}`.
 
-## Build commands (once tooling is installed)
+## Entry point
+
+The spec builds **`packaging/launcher.py`**, not `phloemetry/ui/app.py` directly.
+The GUI module uses package-relative imports, which fail if it is frozen as the
+top-level `__main__` script (`attempted relative import with no known parent
+package`). The launcher imports `phloemetry.ui.app:main` properly.
+
+## Build commands
 
 ```bash
-# both OSes
-pip install -e ".[gui]" pyinstaller
-pyinstaller packaging/phloemetry.spec
+pip install -e ".[gui,ml]" pyinstaller
+pyinstaller packaging/phloemetry.spec --noconfirm
 
-# macOS dmg
-bash packaging/macos/build_dmg.sh
+# macOS: wrap the .app in a drag-to-Applications DMG
+mkdir -p /tmp/dmgstage && cp -R dist/Phloemetry.app /tmp/dmgstage/ \
+  && ln -s /Applications /tmp/dmgstage/Applications
+hdiutil create -volname "Phloemetry 0.1.0" -srcfolder /tmp/dmgstage -ov \
+  -format UDZO dist/Phloemetry-0.1.0-macos-arm64.dmg
+#   (or: bash packaging/macos/build_dmg.sh, which uses create-dmg when available)
 
-# Windows installer (on Windows, with Inno Setup installed)
-iscc packaging\windows\installer.iss
+# Windows (must run ON Windows — PyInstaller does not cross-compile):
+pyinstaller packaging\phloemetry.spec --noconfirm
+iscc packaging\windows\installer.iss      # optional Inno Setup installer
 ```
+
+## Verified build (macOS, Apple Silicon)
+
+| Artifact | Result |
+|---|---|
+| `dist/Phloemetry.app` | 417 MB, launches cleanly |
+| `dist/Phloemetry-0.1.0-macos-arm64.dmg` | 185 MB, mounts with an Applications alias |
+| Built-in model | `Contents/Resources/phloemetry/models/Desmond_unet_v1/model.onnx` (reachable via the `Contents/Frameworks/phloemetry` → Resources symlink that `_MEIPASS` resolves) |
+| ONNX Runtime | `libonnxruntime.*.dylib` bundled — model detection works offline |
+| Icon / id | `Phloemetry.icns`, `org.phloemetry.app` |
+
+**Unsigned build:** Gatekeeper blocks it on first open. Right-click the app →
+**Open** → **Open** (once per machine), or sign/notarize per the steps above.

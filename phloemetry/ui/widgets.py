@@ -178,15 +178,21 @@ class ParamsPanel(QWidget):
         self.strategy.currentTextChanged.connect(self._on_strategy_changed)
         form.addRow("Strategy", self.strategy)
 
+        # Model selector: built-in (bundled) models + a "Browse…" entry.
+        from ..paths import bundled_models
         self._model_path: str | None = None
-        self.model_btn = QPushButton("Choose model (.onnx)…")
-        self.model_btn.clicked.connect(self._pick_model)
-        self.model_btn.setEnabled(False)
-        self.model_label = QLabel("no model selected")
-        self.model_label.setStyleSheet("color:#8A94A6;")
-        self.model_label.setWordWrap(True)
-        form.addRow(self.model_btn)
-        form.addRow(self.model_label)
+        self._browse_label = "Browse for .onnx file…"
+        self.model_combo = QComboBox()
+        self._bundled = {m["name"]: m["path"] for m in bundled_models()}
+        for name in self._bundled:
+            self.model_combo.addItem(f"{name}  (built-in)", self._bundled[name])
+        self.model_combo.addItem(self._browse_label, None)
+        self.model_combo.setEnabled(False)
+        self.model_combo.currentIndexChanged.connect(self._on_model_changed)
+        form.addRow("Model", self.model_combo)
+        # Select the first built-in model by default, if any.
+        if self._bundled:
+            self._model_path = next(iter(self._bundled.values()))
 
         self.min_area = QDoubleSpinBox()
         self.min_area.setRange(0.0, 1e6)
@@ -234,18 +240,23 @@ class ParamsPanel(QWidget):
         lay.addStretch(1)
 
     def _on_strategy_changed(self, text: str):
-        is_model = text == DetectionStrategyName.MODEL.value
-        self.model_btn.setEnabled(is_model)
-        self.model_label.setEnabled(is_model)
+        self.model_combo.setEnabled(text == DetectionStrategyName.MODEL.value)
 
-    def _pick_model(self):
-        from PySide6.QtWidgets import QFileDialog
-        path, _ = QFileDialog.getOpenFileName(self, "Choose trained model", "",
-                                              "ONNX model (*.onnx)")
-        if path:
-            self._model_path = path
+    def _on_model_changed(self, _idx: int):
+        data = self.model_combo.currentData()
+        if data is None and self.model_combo.currentText() == self._browse_label:
             from pathlib import Path
-            self.model_label.setText(Path(path).name)
+            from PySide6.QtWidgets import QFileDialog
+            path, _ = QFileDialog.getOpenFileName(self, "Choose trained model", "",
+                                                  "ONNX model (*.onnx)")
+            if path:
+                # Add (or reuse) an entry for the chosen file and select it.
+                self.model_combo.insertItem(0, f"{Path(path).name}  (file)", path)
+                self.model_combo.setCurrentIndex(0)
+            else:
+                self.model_combo.setCurrentIndex(0)
+            return
+        self._model_path = data
 
     def params(self) -> AnalysisParams:
         p = AnalysisParams()
