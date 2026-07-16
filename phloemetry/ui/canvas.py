@@ -347,8 +347,9 @@ class MicrographCanvas(QGraphicsView):
         if self._start is not None and event.button() == Qt.LeftButton:
             pos = self.mapToScene(event.position().toPoint())
             if self.tool == Tool.SCALEBAR:
+                x1, y1 = self._start.x(), self._start.y()   # capture before clearing
                 self._clear_temp()
-                self.scalebar_drawn.emit(self._start.x(), self._start.y(), pos.x(), pos.y())
+                self.scalebar_drawn.emit(x1, y1, pos.x(), pos.y())
             elif self.tool == Tool.DRAW_ELLIPSE:
                 self._emit_ellipse(self._start, pos)
                 self._clear_temp()

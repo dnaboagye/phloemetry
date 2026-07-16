@@ -20,6 +20,7 @@ from . import preprocessing, segmentation, stats as stats_ops
 from .schema import (
     AnalysisParams,
     Calibration,
+    DetectionStrategyName,
     MeasurementSource,
     PlateMeasurement,
     PoreMeasurement,
@@ -46,9 +47,17 @@ def detect_pores_in_region(
     if not region_mask.any():
         return [], list(region_polygon)
 
-    pore_gray = preprocessing.pore_contrast_image(
-        gray_roi, params.preprocessing.denoise_strength if params.preprocessing.denoise else 0.0)
-    labels = pore_ops.segment_pores_in_region(pore_gray, gray_roi, region_mask, cal, params.pores)
+    # Use the same detector as the current strategy, so re-detecting pores after a
+    # tube adjustment keeps using the model when the model strategy is selected.
+    if params.strategy == DetectionStrategyName.MODEL and params.model_name:
+        from ..ml.predictor import OnnxPredictor
+        prob = OnnxPredictor(params.model_name).predict(gray_roi)
+        labels = pore_ops.pores_from_probability(prob, region_mask, cal, params.pores)
+    else:
+        pore_gray = preprocessing.pore_contrast_image(
+            gray_roi,
+            params.preprocessing.denoise_strength if params.preprocessing.denoise else 0.0)
+        labels = pore_ops.segment_pores_in_region(pore_gray, gray_roi, region_mask, cal, params.pores)
 
     pores: list[PoreMeasurement] = []
     pid = start_pore_id

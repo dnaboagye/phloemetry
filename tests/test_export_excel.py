@@ -70,6 +70,17 @@ def test_sheet_name_sanitized_and_deduped(tmp_path):
     assert all(len(n) <= 31 for n in names)
 
 
+def test_pdf_exports(tmp_path):
+    import pytest
+    pytest.importorskip("fpdf")
+    from phloemetry.core import export_project_pdf, export_single_image_pdf
+    r = _result("SP24SP P1S1 1m_2010.tif")   # non-latin filename would still be fine
+    p1 = export_single_image_pdf(r, tmp_path / "one.pdf")
+    p2 = export_project_pdf([r, _result("b.tif")], tmp_path / "proj.pdf")
+    assert p1.read_bytes()[:4] == b"%PDF" and p1.stat().st_size > 800
+    assert p2.read_bytes()[:4] == b"%PDF" and p2.stat().st_size > 800
+
+
 def test_project_registry_roundtrip(tmp_path, monkeypatch):
     monkeypatch.setattr(appconfig, "CONFIG_DIR", tmp_path / ".phloemetry")
     monkeypatch.setattr(appconfig, "PROJECTS_FILE", tmp_path / ".phloemetry" / "projects.json")

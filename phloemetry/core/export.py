@@ -243,6 +243,115 @@ def export_project_csv(results, path: str | Path) -> Path:
     return path
 
 
+def export_single_image_csv(result: ImageAnalysisResult, path: str | Path) -> Path:
+    """Single-image table (summary + per-pore rows) as CSV."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    image_sheet_df(result).to_csv(path, index=False)
+    return path
+
+
+# --------------------------------------------------------------------------- #
+# PDF report (lightweight, via fpdf2)
+# --------------------------------------------------------------------------- #
+def _require_fpdf():
+    try:
+        from fpdf import FPDF
+    except ImportError as e:  # pragma: no cover
+        raise RuntimeError(
+            "PDF export needs fpdf2. Install it with `pip install fpdf2`.") from e
+    return FPDF
+
+
+_PDF_SUBST = {"—": "-", "–": "-", "…": "...", "→": "->"}
+
+
+def _pdf_text(s) -> str:
+    """Make text safe for the built-in latin-1 PDF font (µm² is fine; dashes aren't)."""
+    s = str(s)
+    for k, v in _PDF_SUBST.items():
+        s = s.replace(k, v)
+    return s.encode("latin-1", "replace").decode("latin-1")
+
+
+def _pdf_row(pdf, cells, widths, h=5, border=1):
+    for text, w in zip(cells, widths):
+        pdf.cell(w, h, _pdf_text(text), border=border)
+    pdf.ln(h)
+
+
+def export_single_image_pdf(result: ImageAnalysisResult, path: str | Path,
+                            overlay_png: str | Path | None = None) -> Path:
+    FPDF = _require_fpdf()
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pdf = FPDF(orientation="P", unit="mm", format="A4")
+    pdf.set_auto_page_break(True, margin=15)
+    pdf.add_page()
+    pdf.set_font("Helvetica", "B", 14)
+    pdf.cell(0, 9, _pdf_text(f"Phloemetry - {image_id(result)}"), ln=1)
+    pdf.set_font("Helvetica", "", 9)
+    pdf.cell(0, 6, _pdf_text(f"{result.calibration.um_per_px:.5g} um/px "
+                             f"({result.calibration.source.value})  |  "
+                             f"{result.created_utc[:19]}"), ln=1)
+    if overlay_png and Path(overlay_png).exists():
+        pdf.ln(1)
+        pdf.image(str(overlay_png), w=180)
+    pdf.ln(3)
+    pdf.set_font("Helvetica", "B", 11)
+    pdf.cell(0, 7, "Summary", ln=1)
+    pdf.set_font("Helvetica", "", 9)
+    s = _image_summary(result)
+    for k in _IMG_COLS:
+        pdf.cell(70, 6, _pdf_text(k), border=1)
+        pdf.cell(55, 6, _pdf_text(s[k]), border=1)
+        pdf.ln(6)
+    pdf.ln(3)
+    pdf.set_font("Helvetica", "B", 11)
+    pdf.cell(0, 7, "Pores", ln=1)
+    pdf.set_font("Helvetica", "B", 8)
+    _pdf_row(pdf, _PORE_COLS, [30, 45], h=6)
+    pdf.set_font("Helvetica", "", 8)
+    for p in (x for x in result.pores if not x.excluded):
+        _pdf_row(pdf, [p.id, round(p.area_um2, 4)], [30, 45])
+    pdf.output(str(path))
+    return path
+
+
+def export_project_pdf(results, path: str | Path) -> Path:
+    FPDF = _require_fpdf()
+    results = list(results)
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pdf = FPDF(orientation="L", unit="mm", format="A4")
+    pdf.set_auto_page_break(True, margin=12)
+    pdf.add_page()
+    pdf.set_font("Helvetica", "B", 14)
+    pdf.cell(0, 9, "Phloemetry - project results", ln=1)
+    pdf.set_font("Helvetica", "", 9)
+    pdf.cell(0, 6, f"{len(results)} image(s)", ln=1)
+    pdf.ln(2)
+    widths = [78, 26, 26, 20, 18, 30, 26, 26, 30]
+    headers = _IMG_COLS
+
+    def header():
+        pdf.set_font("Helvetica", "B", 7)
+        _pdf_row(pdf, headers, widths, h=6)
+        pdf.set_font("Helvetica", "", 7)
+
+    header()
+    for r in results:
+        if pdf.get_y() > 185:
+            pdf.add_page()
+            header()
+        s = _image_summary(r)
+        row = [s[k] for k in headers]
+        row[0] = str(row[0])[:40]           # keep the ImageID within its cell
+        _pdf_row(pdf, row, widths)
+    pdf.output(str(path))
+    return path
+
+
 def _params_dataframe(result: ImageAnalysisResult) -> pd.DataFrame:
     """Flatten the parameter set + calibration for an audit sheet."""
     flat = {

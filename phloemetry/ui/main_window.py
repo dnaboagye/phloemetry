@@ -44,6 +44,10 @@ from ..core import (
     export_batch,
     export_project_csv,
     export_project_excel,
+    export_project_pdf,
+    export_single_image_csv,
+    export_single_image_excel,
+    export_single_image_pdf,
     load_image,
     rebuild_plate_stats,
 )
@@ -66,6 +70,17 @@ from .ribbon import FloatingToolRibbon
 from .widgets import AnnotationQCPanel, CalibrationPanel, ParamsPanel, ResultsPanel
 
 _IMAGE_FILTER = "Micrographs (*.tif *.tiff *.png *.jpg *.jpeg *.bmp)"
+_RESULT_FILTER = "Excel workbook (*.xlsx);;CSV file (*.csv);;PDF report (*.pdf)"
+
+
+def _ensure_ext(path: str, selected_filter: str) -> str:
+    """Append the extension implied by the chosen file-dialog filter if missing."""
+    import re
+    m = re.search(r"\*(\.\w+)", selected_filter or "")
+    ext = m.group(1) if m else ""
+    if ext and not path.lower().endswith(ext):
+        path += ext
+    return path
 
 
 class MainWindow(QMainWindow):
@@ -126,22 +141,33 @@ class MainWindow(QMainWindow):
 
     def _build_menu_and_toolbars(self):
         m = self.menuBar()
-        filemenu = m.addMenu("&File")
-        self._act("Open image…", filemenu, self.open_image, "Ctrl+O")
-        filemenu.addSeparator()
-        self._act("Save to project", filemenu, self.save_to_project, "Ctrl+S")
-        self._act("Export results…", filemenu, self.export_results, "Ctrl+E")
-        filemenu.addSeparator()
-        self._act("Quit", filemenu, self.close, "Ctrl+Q")
-
-        # Projects menu — dynamic list of known projects + project actions.
-        self._projects_menu = m.addMenu("&Projects")
-        self._projects_menu.aboutToShow.connect(self._build_projects_menu)
-        # Persistent action so its Ctrl+R shortcut isn't duplicated on menu rebuilds.
+        # Persistent Review action (created before the menus reference it) so its
+        # Ctrl+R shortcut isn't duplicated when the Projects menu is rebuilt.
         self.act_review = QAction("Review annotations", self)
         self.act_review.setShortcut("Ctrl+R")
         self.act_review.triggered.connect(self.review_annotations)
         self.addAction(self.act_review)
+
+        filemenu = m.addMenu("&File")
+        self._act("Open image…", filemenu, self.open_image, "Ctrl+O")
+        filemenu.addSeparator()
+        self._act("Start new project…", filemenu, self.start_project)
+        self._act("Open project…", filemenu, self.open_project)
+        self._act("Analyze folder into project…", filemenu, self.annotate_into_project)
+        self._act("Batch analyze folder…", filemenu, self.batch_analyze, "Ctrl+B")
+        filemenu.addSeparator()
+        self._act("Save to project", filemenu, self.save_to_project, "Ctrl+S")
+        self._act("Export results…", filemenu, self.export_results, "Ctrl+E")
+        self._act("Export project results…", filemenu, self.export_project_results)
+        filemenu.addSeparator()
+        self._act("Quit", filemenu, self.close, "Ctrl+Q")
+
+        # Projects menu — the returnable list of projects (+ quick actions).
+        # Populated now (so it's visible in the native macOS menu bar) and
+        # refreshed each time it opens.
+        self._projects_menu = m.addMenu("&Projects")
+        self._projects_menu.aboutToShow.connect(self._build_projects_menu)
+        self._build_projects_menu()
 
         # Left vertical tool rail (Photoshop-style). All tools live here.
         rail = QToolBar("Tools", self)
@@ -764,16 +790,43 @@ class MainWindow(QMainWindow):
         self._refresh_qc()
 
     def export_results(self):
+        """Export the current single-image result: pick folder + name + format."""
         if self.result is None or self.loaded is None:
             QMessageBox.information(self, "Nothing to export", "Analyze an image first.")
             return
-        out = QFileDialog.getExistingDirectory(self, "Choose export folder")
-        if not out:
+        default = str(Path(self.loaded.path).with_suffix("").name + "_results.xlsx")
+        path, selected = QFileDialog.getSaveFileName(
+            self, "Export results", default,
+            "Excel workbook (*.xlsx);;CSV file (*.csv);;PDF report (*.pdf)")
+        if not path:
             return
+        path = _ensure_ext(path, selected)
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            if path.lower().endswith(".csv"):
+                out = export_single_image_csv(self.result, path)
+            elif path.lower().endswith(".pdf"):
+                overlay = self._render_overlay_png()
+                out = export_single_image_pdf(self.result, path, overlay_png=overlay)
+            else:
+                out = export_single_image_excel(self.result, path)
+        except Exception as e:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.critical(self, "Export failed", f"{type(e).__name__}: {e}")
+            return
+        QApplication.restoreOverrideCursor()
+        QMessageBox.information(self, "Exported", f"Wrote:\n{out}")
+
+    def _render_overlay_png(self) -> str | None:
+        """Render the current overlay to a temp PNG for embedding in a PDF."""
+        if self.result is None or self.loaded is None:
+            return None
+        import tempfile
+        from ..core import save_overlay_png
         base = self.loaded.rgb if self.loaded.rgb is not None else self.loaded.gray
-        paths = export_all(self.result, base, out, stem=Path(self.loaded.path).stem)
-        QMessageBox.information(self, "Exported",
-                               "Wrote:\n" + "\n".join(str(p) for p in paths.values()))
+        p = Path(tempfile.gettempdir()) / f"phloemetry_overlay_{id(self.result)}.png"
+        save_overlay_png(base, self.result, str(p))
+        return str(p)
 
     def batch_analyze(self):
         folder = QFileDialog.getExistingDirectory(self, "Folder of micrographs")
@@ -948,15 +1001,19 @@ class MainWindow(QMainWindow):
                                    "This project has no analyzed images yet.")
             return
         default = str(Path(self.project.root) / f"{Path(self.project.root).name}_results.xlsx")
-        path, _ = QFileDialog.getSaveFileName(
-            self, "Export project results", default,
-            "Excel workbook (*.xlsx);;CSV summary (*.csv)")
+        path, selected = QFileDialog.getSaveFileName(
+            self, "Export project results", default, _RESULT_FILTER)
         if not path:
             return
+        path = _ensure_ext(path, selected)
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            out = (export_project_csv(results, path) if path.lower().endswith(".csv")
-                   else export_project_excel(results, path))
+            if path.lower().endswith(".csv"):
+                out = export_project_csv(results, path)
+            elif path.lower().endswith(".pdf"):
+                out = export_project_pdf(results, path)
+            else:
+                out = export_project_excel(results, path)
         except Exception as e:
             QApplication.restoreOverrideCursor()
             QMessageBox.critical(self, "Export failed", f"{type(e).__name__}: {e}")

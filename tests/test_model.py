@@ -88,6 +88,24 @@ def test_onnx_predictor_tiling(tmp_path):
     assert np.allclose(whole, tiled, atol=1e-4)
 
 
+def test_redetect_in_region_uses_model(tmp_path):
+    """Tube-driven re-detection must use the model when the model strategy is set."""
+    from phloemetry.core import detect_pores_in_region
+    onnx_path = _build_dummy_onnx(tmp_path / "m.onnx")
+    syn, loaded = _loaded()
+    cal = calibration_from_um_per_px(syn.um_per_px)
+    gray = loaded.analysis_gray()
+    h, w = gray.shape
+    poly = [(2, 2), (w - 2, 2), (w - 2, h - 2), (2, h - 2)]   # whole ROI
+
+    params = AnalysisParams()
+    params.strategy = DetectionStrategyName.MODEL
+    params.model_name = onnx_path
+    pores, _ = detect_pores_in_region(gray, poly, cal, params)
+    # The dark-pixel model finds the synthetic pores inside the region.
+    assert len(pores) >= len(syn.pores) - 2
+
+
 def test_missing_model_raises():
     with pytest.raises(ValueError):
         ModelStrategy(model_name=None).detect(
