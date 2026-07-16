@@ -1,0 +1,126 @@
+name: build
+
+# Builds the desktop apps on real Windows/macOS runners (PyInstaller cannot
+# cross-compile). Artifacts are attached to every run; pushing a tag like
+# `v0.1.0` additionally publishes them to a GitHub Release.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  PYTHON_VERSION: "3.12"          # project requires >=3.10,<3.13
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - name: Install
+        run: |
+          sudo apt-get update && sudo apt-get install -y libegl1 libgl1
+          python -m pip install --upgrade pip
+          pip install -e ".[gui,ml,dev]"
+      - name: Test
+        env:
+          QT_QPA_PLATFORM: offscreen   # headless Qt
+        run: pytest -q -W ignore::DeprecationWarning
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[gui,ml]" pyinstaller
+      - name: Build .exe
+        run: pyinstaller packaging/phloemetry.spec --noconfirm
+      - name: Verify bundled model + exe
+        shell: pwsh
+        run: |
+          $exe = "dist/Phloemetry/Phloemetry.exe"
+          if (-not (Test-Path $exe)) { throw "missing $exe" }
+          $model = Get-ChildItem -Recurse -Path dist/Phloemetry -Filter model.onnx |
+                   Select-Object -First 1
+          if (-not $model) { throw "built-in model was not bundled" }
+          Write-Host "OK: $exe ; model at $($model.FullName)"
+      - name: Zip one-folder build
+        shell: pwsh
+        run: Compress-Archive -Path dist/Phloemetry/* -DestinationPath Phloemetry-windows-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Phloemetry-windows-x64
+          path: Phloemetry-windows-x64.zip
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          # Whichever build job gets here first creates the release.
+          gh release create "${{ github.ref_name }}" --generate-notes \
+            --title "${{ github.ref_name }}" || true
+          gh release upload "${{ github.ref_name }}" Phloemetry-windows-x64.zip --clobber
+
+  build-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-14      # Apple Silicon
+            arch: arm64
+          - runner: macos-13      # Intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[gui,ml]" pyinstaller
+      - name: Build .app
+        run: pyinstaller packaging/phloemetry.spec --noconfirm
+      - name: Verify bundled model + app
+        run: |
+          test -d "dist/Phloemetry.app" || { echo "missing .app"; exit 1; }
+          test -f "dist/Phloemetry.app/Contents/Resources/phloemetry/models/Desmond_unet_v1/model.onnx" \
+            || { echo "built-in model was not bundled"; exit 1; }
+          echo "OK: app + model"
+      - name: Build .dmg (drag-to-Applications)
+        run: |
+          NAME="Phloemetry-${{ matrix.arch }}"
+          rm -rf /tmp/dmgstage && mkdir -p /tmp/dmgstage
+          cp -R dist/Phloemetry.app /tmp/dmgstage/
+          ln -s /Applications /tmp/dmgstage/Applications
+          hdiutil create -volname "Phloemetry" -srcfolder /tmp/dmgstage -ov \
+            -format UDZO "$NAME.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Phloemetry-macos-${{ matrix.arch }}
+          path: Phloemetry-${{ matrix.arch }}.dmg
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ github.ref_name }}" --generate-notes \
+            --title "${{ github.ref_name }}" || true
+          gh release upload "${{ github.ref_name }}" \
+            "Phloemetry-${{ matrix.arch }}.dmg" --clobber
