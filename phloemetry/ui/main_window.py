@@ -26,10 +26,13 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QSizePolicy,
     QTabWidget,
     QToolBar,
+    QWidget,
 )
 
+from ..core import appconfig
 from ..core import (
     Project,
     UncalibratedError,
@@ -39,6 +42,8 @@ from ..core import (
     detect_pores_in_region,
     export_all,
     export_batch,
+    export_project_csv,
+    export_project_excel,
     load_image,
     rebuild_plate_stats,
 )
@@ -94,6 +99,7 @@ class MainWindow(QMainWindow):
         self._build_edit_ribbon()
         self._connect_signals()
         self._update_undo_actions()
+        self.params_panel.analyze_btn.setEnabled(False)   # enabled once an image loads
         self.statusBar().showMessage("Open a micrograph to begin.")
 
     # ------------------------------------------------------------------ #
@@ -122,18 +128,20 @@ class MainWindow(QMainWindow):
         m = self.menuBar()
         filemenu = m.addMenu("&File")
         self._act("Open image…", filemenu, self.open_image, "Ctrl+O")
-        self._act("Batch analyze folder…", filemenu, self.batch_analyze, "Ctrl+B")
         filemenu.addSeparator()
-        self._act("Open/attach project…", filemenu, self.open_project)
         self._act("Save to project", filemenu, self.save_to_project, "Ctrl+S")
-        filemenu.addSeparator()
-        self._act("Analyze folder into project…", filemenu, self.annotate_into_project)
-        self._act("Review annotations…", filemenu, self.review_annotations, "Ctrl+R")
-        self._act("Export training dataset…", filemenu, self.export_training_data)
-        filemenu.addSeparator()
         self._act("Export results…", filemenu, self.export_results, "Ctrl+E")
         filemenu.addSeparator()
         self._act("Quit", filemenu, self.close, "Ctrl+Q")
+
+        # Projects menu — dynamic list of known projects + project actions.
+        self._projects_menu = m.addMenu("&Projects")
+        self._projects_menu.aboutToShow.connect(self._build_projects_menu)
+        # Persistent action so its Ctrl+R shortcut isn't duplicated on menu rebuilds.
+        self.act_review = QAction("Review annotations", self)
+        self.act_review.setShortcut("Ctrl+R")
+        self.act_review.triggered.connect(self.review_annotations)
+        self.addAction(self.act_review)
 
         # Left vertical tool rail (Photoshop-style). All tools live here.
         rail = QToolBar("Tools", self)
@@ -172,7 +180,7 @@ class MainWindow(QMainWindow):
                 self._tool_actions[tool] = act
         self._tool_actions[Tool.VIEW].setChecked(True)
 
-        # Top action bar: Undo/Redo + Analyze + layer visibility toggles.
+        # Top action bar: Undo/Redo + layer toggles on the left, Analyze on the right.
         top = QToolBar("Actions", self)
         top.setMovable(False)
         self.addToolBar(Qt.TopToolBarArea, top)
@@ -182,15 +190,21 @@ class MainWindow(QMainWindow):
         redo_alt = QAction(self); redo_alt.setShortcut("Ctrl+Y")
         redo_alt.triggered.connect(self.redo); self.addAction(redo_alt)
         top.addSeparator()
-        analyze = self._act("Analyze", top, self.run_analysis)
-        analyze.setToolTip("Auto-detect tube, plate and pores (Analyze)")
-        top.addSeparator()
         for label, attr in [("Tubes", "show_tubes"), ("Plates", "show_plates"),
                             ("Pores", "show_pores"), ("Labels", "show_labels")]:
             a = QAction(label, self, checkable=True)
             a.setChecked(True)
             a.triggered.connect(lambda checked, at=attr: self._toggle_layer(at, checked))
             top.addAction(a)
+        # Push Analyze to the far right; enabled only once an image is loaded.
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        top.addWidget(spacer)
+        self.act_analyze = QAction("Analyze", self)
+        self.act_analyze.setToolTip("Auto-detect tube, plate and pores (Analyze)")
+        self.act_analyze.triggered.connect(self.run_analysis)
+        self.act_analyze.setEnabled(False)
+        top.addAction(self.act_analyze)
 
     def _build_edit_ribbon(self):
         """Floating, draggable ribbon of analysis-editing tools (shown after analysis)."""
@@ -266,6 +280,8 @@ class MainWindow(QMainWindow):
         self._redo_stack.clear()
         self._update_undo_actions()
         self.ribbon.hide()
+        self.act_analyze.setEnabled(True)          # image loaded → analysis available
+        self.params_panel.analyze_btn.setEnabled(True)
         base = self.loaded.rgb if self.loaded.rgb is not None else self.loaded.gray
         # Feed the databar-free grayscale to the magnetic lasso's edge engine.
         self.canvas.set_image(base, gray_for_livewire=self.loaded.analysis_gray())
@@ -659,20 +675,79 @@ class MainWindow(QMainWindow):
         self.act_redo.setEnabled(bool(self._redo_stack))
 
     # ------------------------------------------------------------------ #
-    # Project / export / batch
+    # Projects
     # ------------------------------------------------------------------ #
+    def _build_projects_menu(self):
+        """Rebuild the Projects menu: project actions + known projects."""
+        m = self._projects_menu
+        m.clear()
+        m.addAction("Start a project…").triggered.connect(self.start_project)
+        m.addAction("Open project folder…").triggered.connect(self.open_project)
+        m.addSeparator()
+        m.addAction("Analyze folder into project…").triggered.connect(self.annotate_into_project)
+        m.addAction(self.act_review)     # reused persistent action (has Ctrl+R)
+        m.addAction("Export project results…").triggered.connect(self.export_project_results)
+        m.addAction("Export training dataset…").triggered.connect(self.export_training_data)
+        m.addSeparator()
+        known = appconfig.known_projects()
+        if known:
+            heading = m.addAction("Recent projects")
+            heading.setEnabled(False)
+            active = str(Path(self.project.root).resolve()) if self.project else None
+            for e in known:
+                mark = "● " if str(Path(e["path"]).resolve()) == active else "   "
+                act = m.addAction(f"{mark}{e['name']}")
+                act.setToolTip(e["path"])
+                act.triggered.connect(lambda _=False, p=e["path"]: self._open_project_path(p))
+        else:
+            na = m.addAction("(no projects yet)")
+            na.setEnabled(False)
+
+    def _activate_project(self, project: Project):
+        self.project = project
+        appconfig.register_project(project.root, Path(project.root).name)
+        self.setWindowTitle(f"Phloemetry — project: {Path(project.root).name}")
+        self.statusBar().showMessage(f"Project: {project.root}")
+        self._refresh_qc()
+
+    def start_project(self):
+        name, ok = QInputDialog.getText(self, "Start a project", "Project name:")
+        if not ok or not name.strip():
+            return
+        parent = QFileDialog.getExistingDirectory(self, "Where to create the project")
+        if not parent:
+            return
+        root = Path(parent) / name.strip()
+        if (root / "project.json").exists():
+            self._activate_project(Project.open(root))
+            return
+        try:
+            self._activate_project(Project.create(root, name.strip()))
+        except Exception as e:
+            QMessageBox.critical(self, "Project error", str(e))
+            return
+        QMessageBox.information(
+            self, "Project created",
+            f"Project '{name.strip()}' is ready at:\n{root}\n\n"
+            "Next: Projects → Analyze folder into project… to bulk-analyze a folder.")
+
+    def _open_project_path(self, path: str):
+        try:
+            self._activate_project(Project.open(path))
+        except Exception as e:
+            QMessageBox.critical(self, "Project error", str(e))
+
     def open_project(self):
         path = QFileDialog.getExistingDirectory(self, "Choose or create a project folder")
         if not path:
             return
         try:
-            self.project = (Project.open(path) if (Path(path) / "project.json").exists()
-                            else Project.create(path))
+            proj = (Project.open(path) if (Path(path) / "project.json").exists()
+                    else Project.create(path))
         except Exception as e:
             QMessageBox.critical(self, "Project error", str(e))
             return
-        self.statusBar().showMessage(f"Project attached: {path}")
-        self._refresh_qc()
+        self._activate_project(proj)
 
     def save_to_project(self):
         if self.result is None or self.loaded is None:
@@ -810,6 +885,7 @@ class MainWindow(QMainWindow):
         override = self.calibration if (self.calibration and
                    self.calibration.source in (CalibrationSource.MANUAL_ENTRY,
                                                CalibrationSource.MANUAL_SCALEBAR)) else None
+        params = self.params_panel.params()      # honour the chosen strategy/model + scale
         files = [f for f in sorted(Path(folder).iterdir())
                  if f.suffix.lower() in SUPPORTED_SUFFIXES]
         n, failures = 0, []
@@ -817,7 +893,7 @@ class MainWindow(QMainWindow):
         try:
             for f in files:
                 try:
-                    r = analyze_file(f, calibration=override)
+                    r = analyze_file(f, calibration=override, params=params)
                     img = load_image(f)
                     self.project.save_calibration(img.sha1, str(f), img.width, img.height,
                                                   r.calibration)
@@ -827,13 +903,67 @@ class MainWindow(QMainWindow):
                     failures.append(f"{f.name}: {e}")
         finally:
             QApplication.restoreOverrideCursor()
-        msg = (f"Saved {n}/{len(files)} annotation(s) to the project.\n\n"
-               "Open each image to review and correct the detection (edits are saved as "
-               "ground truth), then use 'Export training dataset…'.")
-        if failures:
-            msg += "\n\nFailed:\n" + "\n".join(failures[:12])
         self._refresh_qc()
-        QMessageBox.information(self, "Annotations saved", msg)
+        head = f"Analyzed {n}/{len(files)} image(s) into the project."
+        if failures:
+            head += "\n\nFailed:\n" + "\n".join(failures[:10])
+        self._offer_review_or_export(head)
+
+    def _offer_review_or_export(self, head: str):
+        """After a batch analysis, let the user review first or auto-export now."""
+        box = QMessageBox(self)
+        box.setWindowTitle("Analysis complete")
+        box.setText(head + "\n\nReview the results before exporting, or export now?")
+        review = box.addButton("Review results before export", QMessageBox.AcceptRole)
+        skip = box.addButton("Skip review and auto-export results", QMessageBox.DestructiveRole)
+        box.addButton("Later", QMessageBox.RejectRole)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is review:
+            self.statusBar().showMessage(
+                "Review in the Annotations (QC) panel — double-click an image, correct, "
+                "Save to project — then Projects → Export project results.")
+            # Open the first not-yet-reviewed image to start the review.
+            self._open_first_unreviewed()
+        elif clicked is skip:
+            self.export_project_results()
+
+    def _open_first_unreviewed(self):
+        if self.project is None:
+            return
+        for r in self.project.all_results():
+            if not self._is_reviewed(r) and Path(r.image_path).exists():
+                self._load_path(r.image_path)
+                return
+
+    def export_project_results(self):
+        """Export the whole project to one Excel workbook (or CSV summary)."""
+        if self.project is None:
+            self.open_project()
+            if self.project is None:
+                return
+        results = self.project.all_results()
+        if not results:
+            QMessageBox.information(self, "Nothing to export",
+                                   "This project has no analyzed images yet.")
+            return
+        default = str(Path(self.project.root) / f"{Path(self.project.root).name}_results.xlsx")
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Export project results", default,
+            "Excel workbook (*.xlsx);;CSV summary (*.csv)")
+        if not path:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            out = (export_project_csv(results, path) if path.lower().endswith(".csv")
+                   else export_project_excel(results, path))
+        except Exception as e:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.critical(self, "Export failed", f"{type(e).__name__}: {e}")
+            return
+        QApplication.restoreOverrideCursor()
+        QMessageBox.information(self, "Exported",
+                               f"Wrote {len(results)} image(s) to:\n{out}")
 
     def export_training_data(self):
         """Export all accumulated project annotations as an ML training dataset."""

@@ -21,7 +21,10 @@ from .export import (
     export_all,
     export_batch,
     export_excel,
+    export_project_csv,
+    export_project_excel,
     export_report_html,
+    export_single_image_excel,
     read_result_json,
     write_result_json,
 )
@@ -57,6 +60,7 @@ __all__ = [
     "load_image", "LoadedImage",
     "render_overlay", "save_overlay_png",
     "export_all", "export_batch", "export_excel", "export_report_html",
+    "export_single_image_excel", "export_project_excel", "export_project_csv",
     "aggregate_batch", "read_result_json", "write_result_json",
     "detect_pores_in_region", "rebuild_plate_stats",
     "export_training_dataset", "dataset_stats", "rasterize_result", "load_results_from_dir",

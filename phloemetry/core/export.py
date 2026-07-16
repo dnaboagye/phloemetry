@@ -140,6 +140,109 @@ def export_excel(result: ImageAnalysisResult, path: str | Path) -> Path:
     return path
 
 
+# --------------------------------------------------------------------------- #
+# User-facing Excel report (single image = one sheet; project = Summary + per image)
+# --------------------------------------------------------------------------- #
+_IMG_COLS = ["ImageID", "Tube Area (µm²)", "Plate Area (µm²)", "Number of Pores",
+             "Porosity", "Mean Pore Area (µm²)", "Min Pore Area (µm²)",
+             "Max Pore Area (µm²)", "Median Pore Area (µm²)"]
+_PORE_COLS = ["Pore Label", "Pore Area (µm²)"]
+
+
+def image_id(result: ImageAnalysisResult) -> str:
+    """The ImageID is the name of the analysed image file."""
+    return Path(result.image_path).name
+
+
+def _image_summary(result: ImageAnalysisResult) -> dict:
+    s = result.image_stats
+    tube_area = result.tubes[0].area_um2 if result.tubes else 0.0
+    plate_area = sum(pl.area_um2 for pl in result.plates)
+    porosity = (s.total_pore_area_um2 / plate_area) if plate_area > 0 else 0.0
+    return {
+        "ImageID": image_id(result),
+        "Tube Area (µm²)": round(tube_area, 4),
+        "Plate Area (µm²)": round(plate_area, 4),
+        "Number of Pores": s.count,
+        "Porosity": round(porosity, 4),
+        "Mean Pore Area (µm²)": round(s.mean_area_um2, 4),
+        "Min Pore Area (µm²)": round(s.min_area_um2, 4),
+        "Max Pore Area (µm²)": round(s.max_area_um2, 4),
+        "Median Pore Area (µm²)": round(s.median_area_um2, 4),
+    }
+
+
+def project_summary_df(results) -> pd.DataFrame:
+    """One row per image with the image-level metrics (the 'Summary' sheet)."""
+    return pd.DataFrame([_image_summary(r) for r in results], columns=_IMG_COLS)
+
+
+def image_sheet_df(result: ImageAnalysisResult) -> pd.DataFrame:
+    """Single-image sheet: image-level metrics on the first row, then one row per
+    pore with its label and area in the last two columns."""
+    summary = _image_summary(result)
+    pores = [p for p in result.pores if not p.excluded]
+    rows = []
+    for i, p in enumerate(pores):
+        row = {c: (summary[c] if i == 0 else "") for c in _IMG_COLS}
+        row["Pore Label"] = p.id
+        row["Pore Area (µm²)"] = round(p.area_um2, 4)
+        rows.append(row)
+    if not rows:                       # no pores: still emit the summary row
+        row = dict(summary)
+        row["Pore Label"] = ""
+        row["Pore Area (µm²)"] = ""
+        rows.append(row)
+    return pd.DataFrame(rows, columns=_IMG_COLS + _PORE_COLS)
+
+
+def _sanitize_sheet_name(name: str, used: set) -> str:
+    for ch in r"[]:*?/\\":
+        name = name.replace(ch, "-")
+    name = (name or "Sheet")[:31]
+    base, n = name, 1
+    while name.lower() in used:
+        suffix = f"~{n}"
+        name = base[:31 - len(suffix)] + suffix
+        n += 1
+    used.add(name.lower())
+    return name
+
+
+def export_single_image_excel(result: ImageAnalysisResult, path: str | Path) -> Path:
+    """One-sheet workbook for a single image analysis (see :func:`image_sheet_df`)."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with pd.ExcelWriter(path, engine="openpyxl") as xl:
+        used: set = set()
+        sheet = _sanitize_sheet_name(Path(result.image_path).stem, used)
+        image_sheet_df(result).to_excel(xl, sheet_name=sheet, index=False)
+    return path
+
+
+def export_project_excel(results, path: str | Path) -> Path:
+    """Multi-sheet workbook: a 'Summary' sheet plus one sheet per image (named by
+    ImageID), each holding that image's per-pore breakdown."""
+    results = list(results)
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with pd.ExcelWriter(path, engine="openpyxl") as xl:
+        project_summary_df(results).to_excel(xl, sheet_name="Summary", index=False)
+        used = {"summary"}
+        for r in results:
+            sheet = _sanitize_sheet_name(Path(r.image_path).stem, used)
+            image_sheet_df(r).to_excel(xl, sheet_name=sheet, index=False)
+    return path
+
+
+def export_project_csv(results, path: str | Path) -> Path:
+    """Project summary as a single CSV (one row per image)."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    project_summary_df(list(results)).to_csv(path, index=False)
+    return path
+
+
 def _params_dataframe(result: ImageAnalysisResult) -> pd.DataFrame:
     """Flatten the parameter set + calibration for an audit sheet."""
     flat = {
@@ -212,7 +315,7 @@ def export_all(result: ImageAnalysisResult, base_image, out_dir: str | Path,
     paths["json"] = out_dir / f"{stem}_result.json"
     write_result_json(result, paths["json"])
     export_csvs(result, out_dir, stem)
-    paths["excel"] = export_excel(result, out_dir / f"{stem}.xlsx")
+    paths["excel"] = export_single_image_excel(result, out_dir / f"{stem}.xlsx")
     paths["overlay"] = out_dir / f"{stem}_overlay.png"
     save_overlay_png(base_image, result, str(paths["overlay"]))
     paths["report"] = export_report_html(result, out_dir / f"{stem}_report.html",

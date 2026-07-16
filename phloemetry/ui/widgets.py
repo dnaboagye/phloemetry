@@ -341,13 +341,20 @@ class AnnotationQCPanel(QWidget):
             self.open_requested.emit(it.data(Qt.UserRole))
 
     def set_items(self, items: list[dict]):
-        """items: dicts with keys path, name, n_pores, n_tubes, reviewed, missing."""
+        """items: dicts with keys path, name, n_pores, n_tubes, reviewed, missing.
+
+        Preserves the scroll position and the selected item across refreshes (so
+        saving an annotation doesn't jump the list back to the top).
+        """
+        scroll = self.list.verticalScrollBar().value()
+        cur = self.list.currentItem()
+        sel_path = cur.data(Qt.UserRole) if cur is not None else None
         self.list.clear()
         n_reviewed = sum(1 for i in items if i["reviewed"])
         self.summary.setText(
             f"<b>{n_reviewed}</b> reviewed / <b>{len(items)}</b> annotated. "
             "Double-click to open for review." if items
-            else "No annotations yet. Use File → Analyze folder into project.")
+            else "No annotations yet. Use Projects → Analyze folder into project.")
         for i in sorted(items, key=lambda d: d["name"]):
             mark = "✓" if i["reviewed"] else "○"
             miss = "  [image missing]" if i.get("missing") else ""
@@ -356,3 +363,7 @@ class AnnotationQCPanel(QWidget):
             it.setData(Qt.UserRole, i["path"])
             it.setForeground(QColor("#4ADE80") if i["reviewed"] else QColor("#8A94A6"))
             self.list.addItem(it)
+            if i["path"] == sel_path:
+                self.list.setCurrentItem(it)
+        # Restore the scroll position after the list is repopulated.
+        self.list.verticalScrollBar().setValue(scroll)
