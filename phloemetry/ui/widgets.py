@@ -129,7 +129,8 @@ class CalibrationPanel(QWidget):
             s.toggled.connect(self._expand_only)
             lay.addWidget(s)
         self.sec_bar.set_open(True)     # sensible default before an image loads
-        lay.addStretch(1)
+        # No trailing stretch: this panel is stacked above ParamsPanel in the
+        # Analyze tab, and the container owns the spacing.
 
     def _expand_only(self, section: CollapsibleSection):
         for s in self._sections:
@@ -262,9 +263,11 @@ class ParamsPanel(QWidget):
         self._on_k_toggled(False)
 
         self.analyze_btn = QPushButton("Analyze")
+        self.analyze_btn.setObjectName("PrimaryAnalyze")
+        self.analyze_btn.setMinimumHeight(32)
         self.analyze_btn.clicked.connect(self.analyze_requested)
         lay.addWidget(self.analyze_btn)
-        lay.addStretch(1)
+        # No trailing stretch: the Analyze tab container owns the spacing.
 
     def _on_k_toggled(self, on: bool):
         for w in (self.k_length, self.k_thickness):

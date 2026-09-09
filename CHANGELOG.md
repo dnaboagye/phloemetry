@@ -10,6 +10,13 @@
   with analyzed / reviewed / pore counts and a review-progress bar; the active
   project is badged. Backed by a new `Project.summary()` that reads the SQLite
   index, so tiles stay fast without parsing large result JSONs.
+- **One side panel with three tabs** — *Analyze*, *Results*, *Annotations* —
+  replacing three separate docks that collided. It has no title bar, cannot be
+  dragged out of place, and spans the full height of the window. *Analyze* holds
+  calibration first and the analysis parameters beneath it, and is always first.
+  *Annotations* is enabled only when a project with annotations is open.
+  After a single-image analysis the panel switches to *Results*; after a
+  folder/project run it switches to *Annotations*, pointing at what to do next.
 - **Sieve tube–specific conductivity (k)**, optional. Enter sieve element length
   (l) and sieve plate thickness (lp) in the Analysis tab and Phloemetry reports k
   in µm² per plate, using the per-pore equation of Mullendore et al. (2010) summed
@@ -22,7 +29,22 @@
 - `phloemetry train --multi-region` (learn tube + plate + pores) and `--base`
   (U-Net capacity).
 
+### Fixed
+- **Projects containing older annotations failed to open.** A sidecar written by
+  an earlier build could hold `null` where a parameter later became a required
+  number (e.g. `pores.max_area_um2`), which failed validation and rejected the
+  whole project. Such nulls now fall back to the current default. A single
+  unreadable sidecar no longer aborts loading either.
+- **Reviewing a large project was slow.** The Annotations list re-parsed every
+  annotation JSON — each holding every pore polygon — on every refresh, i.e.
+  after each save. It now reads the project index (`Project.qc_items()`), with a
+  one-time backfill so projects indexed before the `reviewed` column report
+  their progress correctly.
+
 ### Changed
+- The single Analyze button lives in the Analyze tab; the redundant one in the
+  top action bar is gone. The action bar moved into the central column so the
+  side panel can reach the top of the window.
 - Analysis no longer blocks the UI; the window stays responsive while it runs.
 - `results.reviewed` is now stored in the project index (auto-migrating existing
   projects) so review progress is queryable.

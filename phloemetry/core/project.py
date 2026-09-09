@@ -154,10 +154,103 @@ class Project:
         return None
 
     def all_results(self) -> list[ImageAnalysisResult]:
+        """Every annotation in the project.
+
+        Unreadable sidecars are skipped rather than raising: one stale or corrupt
+        file must not stop the whole project from opening. Use :meth:`qc_items`
+        for listing — it avoids parsing these (often very large) files entirely.
+        """
         out = []
         for p in sorted((self.root / "annotations").glob("*_result.json")):
-            out.append(ImageAnalysisResult.model_validate_json(p.read_text(encoding="utf-8")))
+            try:
+                out.append(ImageAnalysisResult.model_validate_json(
+                    p.read_text(encoding="utf-8")))
+            except Exception:
+                continue
         return out
+
+    def backfill_reviewed(self) -> int:
+        """Derive ``reviewed`` for rows indexed before that column existed.
+
+        Runs once per project (recorded in ``project.json``). Uses a raw-text scan
+        rather than a full parse: annotation files carry every pore polygon, so
+        `json.loads` on all of them is needlessly slow just to read one flag. The
+        markers mirror the app's definition of reviewed — an explicit flag, or any
+        measurement the user touched.
+        """
+        meta_path = self.root / "project.json"
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except Exception:
+            meta = {}
+        if meta.get("reviewed_backfilled"):
+            return 0
+        changed = 0
+        try:
+            with self._connect() as c:
+                rows = c.execute(
+                    "SELECT sha1, result_path FROM results WHERE COALESCE(reviewed,0)=0"
+                ).fetchall()
+                for row in rows:
+                    p = Path(row["result_path"] or "")
+                    if not p.exists():
+                        continue
+                    txt = p.read_text(encoding="utf-8", errors="ignore")
+                    if ('"reviewed": true' in txt or '"source": "manual"' in txt
+                            or '"source": "corrected"' in txt):
+                        c.execute("UPDATE results SET reviewed=1 WHERE sha1=?", (row["sha1"],))
+                        changed += 1
+        except Exception:
+            return 0
+        meta["reviewed_backfilled"] = True
+        try:
+            meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+        return changed
+
+    def qc_items(self) -> list[dict]:
+        """Rows for the Annotations (QC) list, read from the index.
+
+        Each annotation JSON holds every pore polygon, so parsing them all is slow
+        and happens on every refresh (i.e. after every save while reviewing). The
+        index already carries the counts, so listing stays fast no matter how many
+        images a project holds. Falls back to reading the sidecars when the index
+        has no rows (projects created before the index tracked this).
+        """
+        rows: list[dict] = []
+        try:
+            with self._connect() as c:
+                cur = c.execute(
+                    "SELECT r.n_pores, r.n_tubes, r.reviewed, r.result_path, i.path "
+                    "FROM results r LEFT JOIN images i ON i.sha1 = r.sha1"
+                )
+                for row in cur:
+                    img = row["path"]
+                    if not img:
+                        # Recover the image name from the sidecar path if needed.
+                        stem = Path(row["result_path"] or "").name.replace("_result.json", "")
+                        img = stem
+                    rows.append({
+                        "path": img,
+                        "name": Path(img).name,
+                        "n_pores": row["n_pores"] or 0,
+                        "n_tubes": row["n_tubes"] or 0,
+                        "reviewed": bool(row["reviewed"]),
+                        "missing": not Path(img).exists(),
+                    })
+        except Exception:
+            rows = []
+        if rows:
+            rows.sort(key=lambda r: r["name"])
+            return rows
+        # Fallback: older project without indexed results.
+        return [{
+            "path": r.image_path, "name": Path(r.image_path).name,
+            "n_pores": r.image_stats.count, "n_tubes": len(r.tubes),
+            "reviewed": bool(getattr(r, "reviewed", False)),
+            "missing": not Path(r.image_path).exists(),
+        } for r in self.all_results()]
 
     def export_training_dataset(self, out_dir=None, **kwargs) -> dict:
         """Export all accumulated annotations as a training dataset.

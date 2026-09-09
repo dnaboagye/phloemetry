@@ -21,12 +21,30 @@ import datetime as _dt
 from enum import Enum
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from ..version import __version__
 
 Point = tuple[float, float]
 Polygon = list[Point]
+
+
+class _Tolerant(BaseModel):
+    """Base model that ignores explicit ``null`` for fields that have defaults.
+
+    Annotation sidecars are long-lived: a project analysed by an older build may
+    contain ``null`` where a parameter later became a required number (e.g.
+    ``pores.max_area_um2``). Without this, loading such a project fails validation
+    and the whole project refuses to open. Dropping the nulls lets the current
+    default apply, so old annotations keep working.
+    """
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_nulls(cls, data):
+        if isinstance(data, dict):
+            return {k: v for k, v in data.items() if v is not None}
+        return data
 
 
 # --------------------------------------------------------------------------- #
@@ -97,7 +115,7 @@ class DetectionStrategyName(str, Enum):
     MODEL = "model"
 
 
-class PreprocessingParams(BaseModel):
+class PreprocessingParams(_Tolerant):
     """Illumination / noise / contrast handling for real SEM artifacts."""
 
     subtract_background: bool = True
@@ -110,7 +128,7 @@ class PreprocessingParams(BaseModel):
     clahe_grid: int = Field(default=8, ge=1)
 
 
-class PoreParams(BaseModel):
+class PoreParams(_Tolerant):
     # Sieve-pore size bounds expressed as **area** (the user-facing knobs).
     # Literature equivalent diameters span ~0.1–15 µm across species (soybean ~0.4,
     # bean ~1.5, squash ~6 µm); the area defaults cover the common range while
@@ -149,7 +167,7 @@ class PoreParams(BaseModel):
         return 2.0 * (self.min_area_um2 / 3.14159265) ** 0.5
 
 
-class SegmentationParams(BaseModel):
+class SegmentationParams(_Tolerant):
     detect_databar: bool = True
     single_tube: bool = Field(default=True,
         description="Keep only the one central sieve tube (the pore-bearing cell).")
@@ -164,7 +182,7 @@ class SegmentationParams(BaseModel):
         return float(lo), float(hi)
 
 
-class ConductivityParams(BaseModel):
+class ConductivityParams(_Tolerant):
     """Inputs for sieve tube–specific conductivity k (Mullendore et al., 2010).
 
     Sieve element length (l) and sieve plate thickness (lp) cannot be measured
@@ -184,7 +202,7 @@ class ConductivityParams(BaseModel):
                     and self.plate_thickness_um > 0)
 
 
-class AnalysisParams(BaseModel):
+class AnalysisParams(_Tolerant):
     """The complete, serializable parameter set for one analysis run."""
 
     strategy: DetectionStrategyName = DetectionStrategyName.CLASSICAL

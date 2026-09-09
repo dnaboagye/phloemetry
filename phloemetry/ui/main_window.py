@@ -22,14 +22,17 @@ from PySide6.QtWidgets import (
     QApplication,
     QDockWidget,
     QFileDialog,
+    QFrame,
     QInputDialog,
     QMainWindow,
     QMenu,
     QMessageBox,
+    QScrollArea,
     QSizePolicy,
     QStackedWidget,
     QTabWidget,
     QToolBar,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -111,7 +114,16 @@ class MainWindow(QMainWindow):
         self.PAGE_WELCOME = self.stack.addWidget(self.welcome_view)
         self.PAGE_CANVAS = self.stack.addWidget(self.canvas)
         self.PAGE_PROJECTS = self.stack.addWidget(self.projects_view)
-        self.setCentralWidget(self.stack)
+        # Central column = [top action bar, page stack]. Keeping the action bar
+        # here rather than in the QMainWindow toolbar area lets the right-hand
+        # side panel run the full height of the window.
+        self._central = QWidget(self)
+        cl = QVBoxLayout(self._central)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(0)
+        self._central_layout = cl
+        cl.addWidget(self.stack, 1)
+        self.setCentralWidget(self._central)
         # Right dock column spans the full height (starts at the very top).
         self.setCorner(Qt.TopRightCorner, Qt.RightDockWidgetArea)
         self.setCorner(Qt.BottomRightCorner, Qt.RightDockWidgetArea)
@@ -122,11 +134,13 @@ class MainWindow(QMainWindow):
         self.qc_panel = AnnotationQCPanel()
         self._build_docks()
         self._build_menu_and_toolbars()
+        # The action bar is built by _build_menu_and_toolbars; seat it above the pages.
+        self._central_layout.insertWidget(0, self._top_bar)
         self._build_edit_ribbon()
         self._connect_signals()
         self._connect_views()
         self._update_undo_actions()
-        self.params_panel.analyze_btn.setEnabled(False)   # enabled once an image loads
+        self._set_analyze_enabled(False)                 # enabled once an image loads
         self.show_welcome()
 
     # ------------------------------------------------------------------ #
@@ -159,7 +173,8 @@ class MainWindow(QMainWindow):
         self.projects_view.set_active(self.project.root if self.project else None)
         self.projects_view.refresh()
         self.stack.setCurrentIndex(self.PAGE_PROJECTS)
-        self._set_work_ui_visible(False)
+        # Keep the side panel: Annotations is how you pick an image to review.
+        self._set_work_ui_visible(False, side_panel=True)
 
     def _leave_projects(self):
         """Close the Projects tab: back to the image if one is open, else welcome."""
@@ -168,14 +183,18 @@ class MainWindow(QMainWindow):
         else:
             self.show_welcome()
 
-    def _set_work_ui_visible(self, on: bool):
-        """Hide image-editing chrome (rails, docks, ribbons) off the canvas page."""
+    def _set_work_ui_visible(self, on: bool, side_panel: bool | None = None):
+        """Hide image-editing chrome off the canvas page.
+
+        ``side_panel`` defaults to ``on``; the Projects page keeps the panel so the
+        Annotations tab (the project navigator) stays reachable there.
+        """
         for bar in (getattr(self, "_tool_rail", None), getattr(self, "_top_bar", None)):
             if bar is not None:
                 bar.setVisible(on)
-        for dock in (getattr(self, "_setup_dock", None), getattr(self, "_results_dock", None)):
-            if dock is not None:
-                dock.setVisible(on)
+        dock = getattr(self, "_side_dock", None)
+        if dock is not None:
+            dock.setVisible(on if side_panel is None else side_panel)
         if not on:
             for r in (getattr(self, "ribbon", None), getattr(self, "nav_ribbon", None),
                       getattr(self, "progress_ribbon", None)):
@@ -183,27 +202,59 @@ class MainWindow(QMainWindow):
                     r.hide()
 
     # ------------------------------------------------------------------ #
+    # Side-panel tab order. Analyze is always first: it is where every run starts.
+    TAB_ANALYZE, TAB_RESULTS, TAB_QC = 0, 1, 2
+
     def _build_docks(self):
-        tabs = QTabWidget()
-        tabs.addTab(self.cal_panel, "Calibration")
-        tabs.addTab(self.params_panel, "Analysis")
-        dock = self._setup_dock = QDockWidget("Setup", self)
-        dock.setWidget(tabs)
+        """One side panel with three tabs, instead of three docks that collide."""
+        # --- Analyze tab: calibration first, then the analysis parameters. ---
+        analyze_body = QWidget()
+        abl = QVBoxLayout(analyze_body)
+        abl.setContentsMargins(0, 0, 0, 0)
+        abl.setSpacing(10)
+        abl.addWidget(self.cal_panel)
+        sep = QFrame()
+        sep.setFrameShape(QFrame.HLine)
+        sep.setStyleSheet("color:#2A323D;")
+        abl.addWidget(sep)
+        abl.addWidget(self.params_panel)
+        abl.addStretch(1)
+
+        analyze_scroll = QScrollArea()
+        analyze_scroll.setWidgetResizable(True)
+        analyze_scroll.setFrameShape(QFrame.NoFrame)
+        analyze_scroll.setWidget(analyze_body)
+
+        self.side_tabs = QTabWidget()
+        self.side_tabs.addTab(analyze_scroll, "Analyze")
+        self.side_tabs.addTab(self.results_panel, "Results")
+        self.side_tabs.addTab(self.qc_panel, "Annotations")
+        self.side_tabs.setTabToolTip(
+            self.TAB_QC, "Review a project's images — available when a project is open.")
+
+        dock = self._side_dock = QDockWidget(self)
+        dock.setWidget(self.side_tabs)
         dock.setAllowedAreas(Qt.RightDockWidgetArea | Qt.LeftDockWidgetArea)
+        # No title bar: the tabs label themselves, it cannot be dragged into the
+        # way of anything, and the panel reaches the very top of the window.
+        dock.setTitleBarWidget(QWidget())
+        dock.setFeatures(QDockWidget.NoDockWidgetFeatures)
         self.addDockWidget(Qt.RightDockWidgetArea, dock)
 
-        rdock = self._results_dock = QDockWidget("Results", self)
-        rdock.setWidget(self.results_panel)
-        self.addDockWidget(Qt.RightDockWidgetArea, rdock)
-
-        # The QC list is the project navigator, so it stays visible on every page.
-        qcdock = self._qc_dock = QDockWidget("Annotations (QC)", self)
-        qcdock.setWidget(self.qc_panel)
-        self.addDockWidget(Qt.RightDockWidgetArea, qcdock)
-        self.tabifyDockWidget(rdock, qcdock)   # share the lower-right space
-        rdock.raise_()
         self.qc_panel.open_requested.connect(self._qc_open)
         self.qc_panel.refresh_requested.connect(self._refresh_qc)
+        self._update_qc_tab_enabled()
+
+    def _update_qc_tab_enabled(self):
+        """Annotations only makes sense across several images, i.e. in a project."""
+        on = self.project is not None and bool(self._nav_paths())
+        self.side_tabs.setTabEnabled(self.TAB_QC, on)
+        if not on and self.side_tabs.currentIndex() == self.TAB_QC:
+            self.side_tabs.setCurrentIndex(self.TAB_ANALYZE)
+
+    def _show_tab(self, index: int):
+        if self.side_tabs.isTabEnabled(index):
+            self.side_tabs.setCurrentIndex(index)
 
     def _build_menu_and_toolbars(self):
         m = self.menuBar()
@@ -272,10 +323,11 @@ class MainWindow(QMainWindow):
                 self._tool_actions[tool] = act
         self._tool_actions[Tool.VIEW].setChecked(True)
 
-        # Top action bar: Home/Projects + Undo/Redo + layer toggles, Analyze on the right.
+        # Top action bar: Home/Projects + Undo/Redo + layer toggles. It lives inside
+        # the central column (not in the QMainWindow top toolbar area) so it spans
+        # only the canvas and the side panel can reach the very top of the window.
         top = self._top_bar = QToolBar("Actions", self)
         top.setMovable(False)
-        self.addToolBar(Qt.TopToolBarArea, top)
         self._act("⌂ Home", top, self.show_welcome)
         self.act_projects = QAction("▣ Projects", self)
         self.act_projects.setToolTip("Browse all projects (Ctrl+P)")
@@ -295,15 +347,11 @@ class MainWindow(QMainWindow):
             a.setChecked(True)
             a.triggered.connect(lambda checked, at=attr: self._toggle_layer(at, checked))
             top.addAction(a)
-        # Push Analyze to the far right; enabled only once an image is loaded.
-        spacer = QWidget()
-        spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        top.addWidget(spacer)
-        self.act_analyze = QAction("Analyze", self)
-        self.act_analyze.setToolTip("Auto-detect tube, plate and pores (Analyze)")
-        self.act_analyze.triggered.connect(self.run_analysis)
-        self.act_analyze.setEnabled(False)
-        top.addAction(self.act_analyze)
+        # No Analyze action here: the Analyze tab's button is the single entry point.
+
+    def _set_analyze_enabled(self, on: bool):
+        """Analyze lives only in the Analyze tab now."""
+        self.params_panel.analyze_btn.setEnabled(on)
 
     def _build_edit_ribbon(self):
         """Floating, draggable ribbon of analysis-editing tools (shown after analysis)."""
@@ -449,8 +497,7 @@ class MainWindow(QMainWindow):
         self._update_undo_actions()
         self.show_canvas()                         # leave welcome/projects page
         self.ribbon.hide()
-        self.act_analyze.setEnabled(True)          # image loaded → analysis available
-        self.params_panel.analyze_btn.setEnabled(True)
+        self._set_analyze_enabled(True)            # image loaded → analysis available
         self._update_nav_ribbon()
         base = self.loaded.rgb if self.loaded.rgb is not None else self.loaded.gray
         # Feed the databar-free grayscale to the magnetic lasso's edge engine.
@@ -535,7 +582,7 @@ class MainWindow(QMainWindow):
             return                           # ignore re-clicks while one is running
 
         loaded, cal, params = self.loaded, self.calibration, self.params_panel.params()
-        self.act_analyze.setEnabled(False)
+        self._set_analyze_enabled(False)
         self.progress_ribbon.start(self._strategy_label(params))
 
         def job(emit):
@@ -557,6 +604,7 @@ class MainWindow(QMainWindow):
         # Reveal the floating edit ribbon at the top-right of the image.
         self.ribbon.show()
         self.ribbon.place_top_right()
+        self._show_tab(self.TAB_RESULTS)      # the numbers are what you want next
         self.statusBar().showMessage(
             f"Analyzed: {self.result.image_stats.count} pores across "
             f"{len(self.result.plates)} plate(s).")
@@ -569,7 +617,7 @@ class MainWindow(QMainWindow):
 
     def _on_analysis_cleanup(self):
         self.progress_ribbon.stop()
-        self.act_analyze.setEnabled(True)
+        self._set_analyze_enabled(True)
         self._worker = None
 
     # ------------------------------------------------------------------ #
@@ -910,6 +958,7 @@ class MainWindow(QMainWindow):
 
     def _activate_project(self, project: Project):
         self.project = project
+        project.backfill_reviewed()          # one-time, for pre-index projects
         appconfig.register_project(project.root, Path(project.root).name)
         self.setWindowTitle(f"Phloemetry — project: {Path(project.root).name}")
         self.statusBar().showMessage(f"Project: {project.root}")
@@ -1056,7 +1105,7 @@ class MainWindow(QMainWindow):
                 export_batch(results, out)
             return {"results": results, "failures": failures, "out": out, "n": n}
 
-        self.act_analyze.setEnabled(False)
+        self._set_analyze_enabled(False)
         self.progress_ribbon.start(self._strategy_label(params))
         worker = AnalysisWorker(job, self)
         self._worker = worker
@@ -1126,16 +1175,13 @@ class MainWindow(QMainWindow):
         """Rebuild the QC list from the attached project's annotations."""
         if self.project is None:
             self.qc_panel.set_items([])
+            self._update_qc_tab_enabled()
             return
-        items = []
-        for r in self.project.all_results():
-            items.append({
-                "path": r.image_path, "name": Path(r.image_path).name,
-                "n_pores": r.image_stats.count, "n_tubes": len(r.tubes),
-                "reviewed": self._is_reviewed(r), "missing": not Path(r.image_path).exists(),
-            })
-        self.qc_panel.set_items(items)
+        # Read from the project index: parsing every annotation JSON here would
+        # re-read all pore polygons on each save during review.
+        self.qc_panel.set_items(self.project.qc_items())
         self._update_nav_ribbon()
+        self._update_qc_tab_enabled()
 
     def annotate_into_project(self):
         """Analyze a folder and save each result as a reviewable project annotation."""
@@ -1179,7 +1225,7 @@ class MainWindow(QMainWindow):
                 emit(int((i + 1) * 100 / n_files), f"Analyzing ({i + 1}/{n_files})")
             return {"n": n, "n_files": n_files, "failures": failures}
 
-        self.act_analyze.setEnabled(False)
+        self._set_analyze_enabled(False)
         self.progress_ribbon.start(self._strategy_label(params))
         worker = AnalysisWorker(job, self)
         self._worker = worker
@@ -1191,6 +1237,8 @@ class MainWindow(QMainWindow):
 
     def _on_annotate_done(self, res: dict):
         self._refresh_qc()
+        # A folder run ends with a list of images to review, so point there next.
+        self._show_tab(self.TAB_QC)
         head = f"Analyzed {res['n']}/{res['n_files']} image(s) into the project."
         if res["failures"]:
             head += "\n\nFailed:\n" + "\n".join(res["failures"][:10])
