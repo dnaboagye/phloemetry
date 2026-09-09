@@ -25,12 +25,15 @@ macOS artifact on macOS (ideally in CI with a matrix).
   spec pins `QtCore/QtGui/QtWidgets` and excludes unused Qt modules to cut size.
 - **scikit-image / scipy / OpenCV** pull in large native deps. Use
   `opencv-python-headless` (already the runtime dep) to avoid a second Qt copy.
-- **Bundled model**: the spec's `datas` ships `phloemetry/models/` (the built-in
-  `Desmond_unet_v1` model) and `phloemetry/resources/` (the logo), preserving the
-  `phloemetry/` prefix so `phloemetry.paths` finds them under `sys._MEIPASS` in the
-  frozen app. So the trained model is **inside** the `.app`/`.exe` and appears as a
-  built-in "model" option — no separate download. ONNX Runtime is bundled too
-  (torch is excluded — it is training-only).
+- **Bundled model**: the spec's `datas` ships `phloemetry/models/` and
+  `phloemetry/resources/` (the logo), preserving the `phloemetry/` prefix so
+  `phloemetry.paths` finds them under `sys._MEIPASS` in the frozen app. As of
+  0.2.0 that folder holds **only `Desmond_unet_v1`**, so it is the single built-in
+  model — no separate download. Experimental models live in `models_experimental/`
+  (outside the packaged tree) and are loaded with **Browse for .onnx file…** when
+  wanted. ONNX Runtime is bundled too (torch is excluded — it is training-only).
+- **Version**: the spec reads `phloemetry/version.py` and stamps
+  `CFBundleShortVersionString`, so bundle metadata cannot drift from the package.
 - **App icon**: `packaging/icons/Phloemetry.icns` (macOS `BUNDLE`) and
   `Phloemetry.ico` (Windows `EXE`), generated from `phloemetry/resources/logo.png`.
 - **Startup**: `phloemetry.ui.app:main` is the entry point.

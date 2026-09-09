@@ -9,7 +9,14 @@ from __future__ import annotations
 
 from PySide6.QtCore import QPoint, QSize, Qt, Signal
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QToolButton
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QProgressBar,
+    QPushButton,
+    QToolButton,
+)
 
 
 class FloatingToolRibbon(QFrame):
@@ -117,3 +124,65 @@ class NavRibbon(QFrame):
         p = self.parent()
         self.move(max(margin, p.width() - self.width() - margin),
                   max(margin, p.height() - self.height() - margin))
+
+
+class ProgressRibbon(QFrame):
+    """Fixed bottom-centre ribbon shown while an analysis runs.
+
+    Displays which strategy is running (``"Classic Analysis"`` or
+    ``"Model <name> is analyzing"``), the current phase, and a connected 0–100%
+    bar. Hidden when idle; :meth:`start` shows it, :meth:`set_progress` advances
+    it, :meth:`stop` hides it.
+    """
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setObjectName("ProgressRibbon")
+        self.setStyleSheet(
+            "#ProgressRibbon{background:#171C24;border:1px solid #2A323D;border-radius:10px;}"
+            "QLabel{color:#E4E9F0;}"
+            "QLabel#Strategy{color:#8AB4F8;font-weight:600;}"
+            "QLabel#Phase{color:#8A94A6;}"
+            "QProgressBar{background:#0E1218;border:1px solid #2A323D;border-radius:6px;"
+            "height:14px;text-align:center;color:#E4E9F0;}"
+            "QProgressBar::chunk{background:#2563EB;border-radius:5px;}")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(14, 8, 14, 8)
+        lay.setSpacing(10)
+
+        self._strategy = QLabel("Analyzing")
+        self._strategy.setObjectName("Strategy")
+        self._phase = QLabel("")
+        self._phase.setObjectName("Phase")
+        self._bar = QProgressBar()
+        self._bar.setRange(0, 100)
+        self._bar.setValue(0)
+        self._bar.setFixedWidth(240)
+        lay.addWidget(self._strategy)
+        lay.addWidget(self._phase)
+        lay.addWidget(self._bar)
+        self.hide()
+
+    def start(self, strategy_text: str):
+        self._strategy.setText(strategy_text)
+        self._phase.setText("")
+        self._bar.setValue(0)
+        self.adjustSize()
+        self.place_bottom_center()
+        self.show()
+        self.raise_()
+
+    def set_progress(self, percent: int, phase: str = ""):
+        self._bar.setValue(max(0, min(100, int(percent))))
+        if phase:
+            self._phase.setText(phase)
+
+    def stop(self):
+        self.hide()
+
+    def place_bottom_center(self, margin: int = 20):
+        self.adjustSize()
+        p = self.parent()
+        x = max(margin, (p.width() - self.width()) // 2)
+        y = max(margin, p.height() - self.height() - margin)
+        self.move(x, y)

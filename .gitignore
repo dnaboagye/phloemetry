@@ -36,6 +36,14 @@ Sample Measurements/
 sample_images/*.tif
 sample_images/*.tiff
 
+# Local working project folders: these hold unpublished micrographs and must
+# never be pushed. Keep scratch projects outside the repo where possible.
+/Test Folder A/
+/Test Folder B/
+
+# Third-party reference papers kept locally (copyrighted; not ours to redistribute)
+/2024.05.06.592763v1.full.pdf
+
 # PyInstaller
 *.manifest
 
@@ -43,6 +51,8 @@ sample_images/*.tiff
 packaging/icons/*.iconset/
 packaging/icons/icon_1024.png
 
-# Scratch spreadsheet exports / Excel lock files (kept on disk, not in git)
+# Scratch spreadsheet exports / Office lock files (kept on disk, not in git)
 /TT2.xlsx
 ~$*.xlsx
+~$*.pptx
+~$*.docx

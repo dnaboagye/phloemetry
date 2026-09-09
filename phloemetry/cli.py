@@ -154,10 +154,12 @@ def cmd_dataset(args) -> int:
 
 def cmd_train(args) -> int:
     """Train the pore-segmentation model from a dataset (requires torch)."""
-    from .ml.train import train_model
+    from .ml.train import CHANNELS_V2, train_model
+    channels = CHANNELS_V2 if args.multi_region else ("pores_binary",)
     try:
         card = train_model(args.dataset, args.output, epochs=args.epochs,
-                           batch_size=args.batch_size, crop=args.crop)
+                           batch_size=args.batch_size, crop=args.crop,
+                           base=args.base, channels=channels)
     except RuntimeError as e:            # torch missing / dataset problem
         print(str(e), file=sys.stderr)
         return 1
@@ -205,6 +207,12 @@ def build_parser() -> argparse.ArgumentParser:
     tr.add_argument("--epochs", type=int, default=100)
     tr.add_argument("--batch-size", type=int, default=8)
     tr.add_argument("--crop", type=int, default=256)
+    tr.add_argument("--base", type=int, default=32,
+                    help="U-Net base channel count (capacity). 32 is the shipped default; "
+                         "48 or 64 give a larger model that helps the tube/plate channels.")
+    tr.add_argument("--multi-region", action="store_true",
+                    help="Learn tube + plate + pores (3-channel model, e.g. Desmond_unet_v2). "
+                         "Default learns pores only (1-channel).")
     tr.set_defaults(func=cmd_train)
 
     ds = sub.add_parser("dataset",

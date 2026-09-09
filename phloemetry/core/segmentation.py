@@ -59,6 +59,34 @@ def convex_hull_mask(mask: np.ndarray) -> np.ndarray:
     return out.astype(bool)
 
 
+def clean_region_mask(mask: np.ndarray, cal: Calibration, *,
+                      min_area_um2: float = 4.0, close_um: float = 0.5) -> np.ndarray | None:
+    """Tidy a learned region probability mask into a single solid region.
+
+    Keeps the largest connected component, closes small gaps, and fills interior
+    holes (so pore holes inside a plate/tube do not punch through the region).
+    Returns ``None`` if nothing survives the minimum-area gate. Used to turn the
+    model's tube/plate channels into usable masks.
+    """
+    m = np.asarray(mask, dtype=bool)
+    if not m.any():
+        return None
+    r = max(1, int(round(close_um * cal.px_per_um)))
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+    m = cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_CLOSE, k).astype(bool)
+    labels, n = ndi.label(m)
+    if n == 0:
+        return None
+    sizes = np.bincount(labels.ravel())
+    sizes[0] = 0                                    # ignore background
+    best = int(sizes.argmax())
+    comp = ndi.binary_fill_holes(labels == best)
+    area_um2 = int(comp.sum()) * cal.area_um2_per_px2
+    if area_um2 < min_area_um2:
+        return None
+    return comp
+
+
 def thick_walls(gray: np.ndarray, cal: Calibration, min_thickness_um: float) -> np.ndarray:
     """Bright walls thicker than ``min_thickness_um`` (the cell walls).
 

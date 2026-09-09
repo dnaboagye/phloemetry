@@ -8,10 +8,11 @@ reproducible from the recorded parameters.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import numpy as np
 
+from . import conductivity as conductivity_ops
 from . import measure as measure_ops
 from . import stats as stats_ops
 from .imageio import LoadedImage, load_image
@@ -47,21 +48,47 @@ def _filter_pore(m: measure_ops.RegionMeasurement, params: AnalysisParams) -> tu
     return False, ""
 
 
+def compute_plate_conductivity(plate_area_um2: float,
+                               plate_pores: list[PoreMeasurement],
+                               params: AnalysisParams) -> Optional[float]:
+    """Sieve tube–specific conductivity k (µm²) for one plate, or None.
+
+    Uses the *included* pores only (the same set behind porosity), matching
+    Mullendore et al.'s per-pore formulation. Returns None unless the user has
+    supplied sieve element length and plate thickness.
+    """
+    cp = getattr(params, "conductivity", None)
+    if cp is None or not cp.is_usable():
+        return None
+    areas = [p.area_um2 for p in plate_pores if not p.excluded]
+    return conductivity_ops.sieve_tube_specific_conductivity(
+        areas, plate_area_um2, cp.sieve_element_length_um, cp.plate_thickness_um)
+
+
 def analyze_array(
     loaded: LoadedImage,
     calibration: Calibration,
     params: Optional[AnalysisParams] = None,
+    progress: Optional[Callable[[int, str], None]] = None,
 ) -> ImageAnalysisResult:
-    """Analyze an already-loaded image. Pure function over its inputs."""
+    """Analyze an already-loaded image. Pure function over its inputs.
+
+    ``progress`` (optional) receives ``(percent_0_to_100, phase_label)`` as the
+    analysis proceeds — detection reports its own milestones and measurement fills
+    the tail — so a GUI can drive a connected progress bar.
+    """
     params = params or AnalysisParams()
+    report = progress or (lambda _p, _l: None)
     if calibration is None or calibration.source == CalibrationSource.UNCALIBRATED:
         raise UncalibratedError(
             "No calibration provided. Read it from metadata, draw the scale bar, "
             "or enter µm/px before analyzing.")
 
+    report(2, "Starting")
     gray_roi = loaded.analysis_gray()
     strategy = get_strategy(params)
-    det: DetectionOutput = strategy.detect(gray_roi, calibration, params)
+    det: DetectionOutput = strategy.detect(gray_roi, calibration, params, progress=report)
+    report(82, "Measuring")
 
     tubes: list[TubeMeasurement] = []
     plates: list[PlateMeasurement] = []
@@ -115,7 +142,8 @@ def analyze_array(
             id=plate_id, area_um2=plate_area, perimeter_um=plate_perim,
             centroid_px=plate_centroid, source=MeasurementSource.AUTO,
             polygon=plate_polygon, tube_id=tube_id, pore_ids=plate_pore_ids,
-            stats=pstats))
+            stats=pstats,
+            conductivity_k_um2=compute_plate_conductivity(plate_area, plate_pores, params)))
 
     if not det.plates:
         warnings.append("No sieve tube / plate regions were detected. Try adjusting "
@@ -130,6 +158,7 @@ def analyze_array(
         image_stats=stats_ops.compute_pore_stats(pores),
         warnings=warnings,
     )
+    report(100, "Done")
     return result
 
 

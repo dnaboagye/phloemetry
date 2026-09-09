@@ -15,6 +15,13 @@ block_cipher = None
 HERE = os.path.dirname(os.path.abspath(SPEC))     # packaging/
 ROOT = os.path.dirname(HERE)                       # project root
 
+# Read the app version straight from the package so the bundle metadata can never
+# drift from phloemetry/version.py.
+_ver: dict = {}
+with open(os.path.join(ROOT, "phloemetry", "version.py"), encoding="utf-8") as _f:
+    exec(_f.read(), _ver)
+APP_VERSION = _ver.get("__version__", "0.0.0")
+
 # scikit-image / scipy load some submodules dynamically; collect them.
 hiddenimports = (
     collect_submodules("skimage")
@@ -86,7 +93,7 @@ if sys.platform == "darwin":
         icon=_icns if os.path.exists(_icns) else None,
         bundle_identifier="org.phloemetry.app",
         info_plist={
-            "CFBundleShortVersionString": "0.1.0",
+            "CFBundleShortVersionString": APP_VERSION,
             "NSHighResolutionCapable": True,
             "LSMinimumSystemVersion": "11.0",
         },

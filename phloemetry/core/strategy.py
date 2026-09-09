@@ -11,9 +11,16 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Callable, Optional
 
 import numpy as np
+
+#: Optional progress sink: ``progress(percent_0_to_100, phase_label)``.
+ProgressFn = Callable[[int, str], None]
+
+
+def _noop(_pct: int, _label: str) -> None:
+    pass
 
 from . import pores as pore_ops
 from . import preprocessing, segmentation
@@ -39,8 +46,13 @@ class DetectionStrategy(ABC):
     name: DetectionStrategyName
 
     @abstractmethod
-    def detect(self, gray_roi: np.ndarray, cal: Calibration, params: AnalysisParams) -> DetectionOutput:
-        """Detect tubes, plates, and pores in the (databar-free) grayscale ROI."""
+    def detect(self, gray_roi: np.ndarray, cal: Calibration, params: AnalysisParams,
+               progress: Optional[ProgressFn] = None) -> DetectionOutput:
+        """Detect tubes, plates, and pores in the (databar-free) grayscale ROI.
+
+        ``progress`` (optional) is called with ``(percent, phase_label)`` at
+        detection milestones so a GUI can show a live progress bar.
+        """
         raise NotImplementedError
 
 
@@ -54,13 +66,17 @@ class ClassicalStrategy(DetectionStrategy):
 
     name = DetectionStrategyName.CLASSICAL
 
-    def detect(self, gray_roi: np.ndarray, cal: Calibration, params: AnalysisParams) -> DetectionOutput:
+    def detect(self, gray_roi: np.ndarray, cal: Calibration, params: AnalysisParams,
+               progress: Optional[ProgressFn] = None) -> DetectionOutput:
+        report = progress or _noop
+        report(8, "Preprocessing")
         pre = preprocessing.preprocess(gray_roi, params.preprocessing, cal)
 
         # 1. Detect pores everywhere on a local-contrast (CLAHE) image so even the
         #    low-contrast pores in the darkest plate regions are found. Cell-
         #    geometry tube-finding fails on dense plates (the bright inter-pore mesh
         #    reads as "wall"), so we locate the tube from the pores themselves.
+        report(20, "Detecting pores")
         pore_gray = preprocessing.pore_contrast_image(
             gray_roi, params.preprocessing.denoise_strength if params.preprocessing.denoise else 0.0)
         whole = np.ones(pore_gray.shape, dtype=bool)
@@ -72,6 +88,7 @@ class ClassicalStrategy(DetectionStrategy):
         #    with thick cell walls as barriers so the field cannot leak into a
         #    neighbouring cell. The sieve tube is the complete convex outline
         #    enclosing that field.
+        report(45, "Finding sieve tube")
         barrier = segmentation.thick_walls(pre, cal, min_thickness_um=1.0)
         cluster = segmentation.largest_pore_cluster(
             pore_mask_all, cal, bridge_um=1.5, barrier=barrier)
@@ -81,6 +98,7 @@ class ClassicalStrategy(DetectionStrategy):
 
         # 3. Segment individual pores inside the tube (seed + intensity watershed,
         #    robust for dense plates); the plate is their convex hull.
+        report(70, "Segmenting pores")
         pore_labels = pore_ops.segment_pores_in_region(
             pore_gray, gray_roi, tube_mask, cal, params.pores)
         plate_mask = segmentation.convex_hull_mask(pore_labels > 0) & tube_mask
@@ -94,11 +112,12 @@ class ClassicalStrategy(DetectionStrategy):
 class ModelStrategy(DetectionStrategy):
     """Trained-model detection (Phase 3).
 
-    A predictor produces a per-pixel pore-foreground probability; pores are then
-    extracted from it exactly as the classical strategy extracts them from a
-    dark-blob mask, and the tube is found by the same robust pore-clustering. So
-    only the *pore evidence* is learned — the tube/plate geometry stays consistent
-    with the classical path.
+    A predictor produces per-pixel probability maps. For the multi-region model
+    (``[pore, plate, tube]``, Desmond_unet_v2) the **tube and plate are taken
+    directly from the model**, so the tube geometry is learned rather than
+    borrowed from the classical clustering. For a pore-only model (Desmond_unet_v1
+    or an injected 1-channel predictor) the tube/plate fall back to the classical
+    pore-clustering, exactly as before — so both model versions keep working.
 
     ``model_name`` is the path to a trained ``.onnx`` model. A predictor may also
     be injected directly (used by tests and custom detectors).
@@ -121,22 +140,49 @@ class ModelStrategy(DetectionStrategy):
         self._predictor = OnnxPredictor(self.model_name)
         return self._predictor
 
-    def detect(self, gray_roi: np.ndarray, cal: Calibration, params: AnalysisParams) -> DetectionOutput:
+    def detect(self, gray_roi: np.ndarray, cal: Calibration, params: AnalysisParams,
+               progress: Optional[ProgressFn] = None) -> DetectionOutput:
+        report = progress or _noop
+        report(8, "Preprocessing")
         predictor = self._get_predictor()
         pre = preprocessing.preprocess(gray_roi, params.preprocessing, cal)
 
-        prob = predictor.predict(gray_roi)                 # learned pore-foreground
-        pore_mask_all = prob >= 0.5
+        # Multi-region models expose predict_all -> (C, H, W) with C >= 3.
+        report(20, "Running model")
+        n_ch = getattr(predictor, "n_channels", 1)
+        if n_ch >= 3 and hasattr(predictor, "predict_all"):
+            chans = predictor.predict_all(gray_roi)
+            pore_prob, plate_prob, tube_prob = chans[0], chans[1], chans[2]
+        else:
+            pore_prob = predictor.predict(gray_roi)
+            plate_prob = tube_prob = None
 
-        barrier = segmentation.thick_walls(pre, cal, min_thickness_um=1.0)
-        cluster = segmentation.largest_pore_cluster(
-            pore_mask_all, cal, bridge_um=1.5, barrier=barrier)
-        tube_mask = segmentation.find_tube_cell(pre, cluster, cal, params.segmentation)
+        # --- Tube: learned channel first, classical clustering as fallback ---
+        report(50, "Finding sieve tube")
+        tube_mask = None
+        if tube_prob is not None:
+            tube_mask = segmentation.clean_region_mask(tube_prob >= 0.5, cal, min_area_um2=8.0)
+        if tube_mask is None or not tube_mask.any():
+            barrier = segmentation.thick_walls(pre, cal, min_thickness_um=1.0)
+            cluster = segmentation.largest_pore_cluster(
+                pore_prob >= 0.5, cal, bridge_um=1.5, barrier=barrier)
+            tube_mask = segmentation.find_tube_cell(pre, cluster, cal, params.segmentation)
         if tube_mask is None or not tube_mask.any():
             return DetectionOutput(plates=[], tubes=[], preprocessed=pre)
 
-        pore_labels = pore_ops.pores_from_probability(prob, tube_mask, cal, params.pores)
-        plate_mask = segmentation.convex_hull_mask(pore_labels > 0) & tube_mask
+        # --- Pores inside the tube (learned pore evidence) ---
+        report(72, "Segmenting pores")
+        pore_labels = pore_ops.pores_from_probability(pore_prob, tube_mask, cal, params.pores)
+
+        # --- Plate: learned channel (clipped to tube) first, hull of pores fallback ---
+        plate_mask = None
+        if plate_prob is not None:
+            learned_plate = segmentation.clean_region_mask(
+                (plate_prob >= 0.5) & tube_mask, cal, min_area_um2=4.0)
+            if learned_plate is not None:
+                plate_mask = learned_plate & tube_mask
+        if plate_mask is None or not plate_mask.any():
+            plate_mask = segmentation.convex_hull_mask(pore_labels > 0) & tube_mask
         if not plate_mask.any():
             plate_mask = tube_mask
 

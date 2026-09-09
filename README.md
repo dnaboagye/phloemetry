@@ -8,9 +8,11 @@ ground-truth collection for an optional trainable model.
 
 Everything runs **fully offline**. Suitable for unpublished research data.
 
-> **Status: Phase 1 complete** — classical CV pipeline, calibration, measurement,
-> interactive correction UI, and CSV/Excel/image/report export all working, with a
-> passing test suite. See [`PLAN.md`](PLAN.md) for the roadmap and current state.
+> **Status: v0.2.0** — project-centric UI (start screen + tiled Projects view),
+> threaded analysis with a live progress bar, optional sieve tube–specific
+> conductivity (k), and a bundled trained model (`Desmond_unet_v1`), on top of the
+> Phase 1–4 pipeline. Packaged for Windows and macOS. See [`PLAN.md`](PLAN.md) for
+> the roadmap and current state.
 
 ---
 
@@ -22,6 +24,10 @@ Everything runs **fully offline**. Suitable for unpublished research data.
 - **Segment** the sieve plate and the sieve-tube cross-section (multiple per image
   supported).
 - **Measure** tube area (µm²) and perimeter (µm) in calibrated units.
+- **Sieve tube–specific conductivity (k)**, optional: enter sieve element length
+  and plate thickness (from longitudinal sections) and Phloemetry computes k in
+  µm² per plate using the per-pore formula of Mullendore et al. (2010), summed
+  over every measured pore. See [`docs/ALGORITHMS.md`](docs/ALGORITHMS.md) §7.
 - **Detect pores** and report count, each pore's area, and summary statistics
   (mean, median, SD, min, max, total area, **porosity**). Edge-touching (partial)
   pores are flagged and excluded by default.
@@ -67,6 +73,18 @@ It sets up the environment on first run and launches the app.
 ```bash
 phloemetry-gui                        # or: python -m phloemetry.ui.app
 ```
+
+### Getting around
+
+Phloemetry opens on a **start screen**: *Start a new project*, *Open an existing
+project*, *Analyze a single image*, or *Analyze a folder into a project*, with
+your recent projects underneath. Most work is project-shaped — a folder of
+micrographs analyzed, reviewed and exported together — so that is the front door.
+
+Inside the working window, **Projects** (Ctrl+P) opens a tiled view of every known
+project showing analyzed / reviewed counts and review progress; click a tile to
+switch. **Home** returns to the start screen. The **Annotations (QC)** panel stays
+docked as the per-image navigator.
 
 ### Recommended workflow (tube-driven)
 

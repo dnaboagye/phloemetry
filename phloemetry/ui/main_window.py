@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QSizePolicy,
+    QStackedWidget,
     QTabWidget,
     QToolBar,
     QWidget,
@@ -54,10 +55,11 @@ from ..core import (
 from ..core import measure as measure_ops
 from ..core import stats as stats_ops
 from ..core.imageio import SUPPORTED_SUFFIXES, LoadedImage
-from ..core.pipeline import analyze_file
+from ..core.pipeline import analyze_file, compute_plate_conductivity
 from ..core.schema import (
     Calibration,
     CalibrationSource,
+    DetectionStrategyName,
     ImageAnalysisResult,
     MeasurementSource,
     PlateMeasurement,
@@ -66,7 +68,9 @@ from ..core.schema import (
 )
 from .canvas import MicrographCanvas, Tool
 from .icons import tool_icon
-from .ribbon import FloatingToolRibbon, NavRibbon
+from .ribbon import FloatingToolRibbon, NavRibbon, ProgressRibbon
+from .welcome import ProjectsView, WelcomeView
+from .worker import AnalysisWorker
 from .widgets import AnnotationQCPanel, CalibrationPanel, ParamsPanel, ResultsPanel
 
 _IMAGE_FILTER = "Micrographs (*.tif *.tiff *.png *.jpg *.jpeg *.bmp)"
@@ -99,8 +103,15 @@ class MainWindow(QMainWindow):
         self._redo_stack: list = []
         self._region_role: str | None = None   # set by Adjust Tube/Plate tools
 
+        # Central area is a stack: welcome screen → canvas → projects tiles.
         self.canvas = MicrographCanvas(self)
-        self.setCentralWidget(self.canvas)
+        self.welcome_view = WelcomeView(self)
+        self.projects_view = ProjectsView(self)
+        self.stack = QStackedWidget(self)
+        self.PAGE_WELCOME = self.stack.addWidget(self.welcome_view)
+        self.PAGE_CANVAS = self.stack.addWidget(self.canvas)
+        self.PAGE_PROJECTS = self.stack.addWidget(self.projects_view)
+        self.setCentralWidget(self.stack)
         # Right dock column spans the full height (starts at the very top).
         self.setCorner(Qt.TopRightCorner, Qt.RightDockWidgetArea)
         self.setCorner(Qt.BottomRightCorner, Qt.RightDockWidgetArea)
@@ -113,25 +124,80 @@ class MainWindow(QMainWindow):
         self._build_menu_and_toolbars()
         self._build_edit_ribbon()
         self._connect_signals()
+        self._connect_views()
         self._update_undo_actions()
         self.params_panel.analyze_btn.setEnabled(False)   # enabled once an image loads
-        self.statusBar().showMessage("Open a micrograph to begin.")
+        self.show_welcome()
+
+    # ------------------------------------------------------------------ #
+    # Central-area navigation (welcome / canvas / projects)
+    # ------------------------------------------------------------------ #
+    def _connect_views(self):
+        w, p = self.welcome_view, self.projects_view
+        w.new_project.connect(self.start_project)
+        w.open_project.connect(self.open_project)
+        w.open_image.connect(self.open_image)
+        w.analyze_folder.connect(self.annotate_into_project)
+        w.project_chosen.connect(self._open_project_path)
+        w.show_all_projects.connect(self.show_projects)
+        p.new_project.connect(self.start_project)
+        p.open_project.connect(self.open_project)
+        p.project_chosen.connect(self._open_project_path)
+        p.back.connect(self._leave_projects)
+
+    def show_welcome(self):
+        self.welcome_view.refresh()
+        self.stack.setCurrentIndex(self.PAGE_WELCOME)
+        self._set_work_ui_visible(False)
+        self.statusBar().showMessage("Start or open a project, or analyze a single image.")
+
+    def show_canvas(self):
+        self.stack.setCurrentIndex(self.PAGE_CANVAS)
+        self._set_work_ui_visible(True)
+
+    def show_projects(self):
+        self.projects_view.set_active(self.project.root if self.project else None)
+        self.projects_view.refresh()
+        self.stack.setCurrentIndex(self.PAGE_PROJECTS)
+        self._set_work_ui_visible(False)
+
+    def _leave_projects(self):
+        """Close the Projects tab: back to the image if one is open, else welcome."""
+        if self.loaded is not None:
+            self.show_canvas()
+        else:
+            self.show_welcome()
+
+    def _set_work_ui_visible(self, on: bool):
+        """Hide image-editing chrome (rails, docks, ribbons) off the canvas page."""
+        for bar in (getattr(self, "_tool_rail", None), getattr(self, "_top_bar", None)):
+            if bar is not None:
+                bar.setVisible(on)
+        for dock in (getattr(self, "_setup_dock", None), getattr(self, "_results_dock", None)):
+            if dock is not None:
+                dock.setVisible(on)
+        if not on:
+            for r in (getattr(self, "ribbon", None), getattr(self, "nav_ribbon", None),
+                      getattr(self, "progress_ribbon", None)):
+                if r is not None:
+                    r.hide()
 
     # ------------------------------------------------------------------ #
     def _build_docks(self):
         tabs = QTabWidget()
         tabs.addTab(self.cal_panel, "Calibration")
         tabs.addTab(self.params_panel, "Analysis")
-        dock = QDockWidget("Setup", self)
+        dock = self._setup_dock = QDockWidget("Setup", self)
         dock.setWidget(tabs)
         dock.setAllowedAreas(Qt.RightDockWidgetArea | Qt.LeftDockWidgetArea)
         self.addDockWidget(Qt.RightDockWidgetArea, dock)
 
-        rdock = QDockWidget("Results", self)
+        rdock = self._results_dock = QDockWidget("Results", self)
         rdock.setWidget(self.results_panel)
         self.addDockWidget(Qt.RightDockWidgetArea, rdock)
 
-        qcdock = QDockWidget("Annotations (QC)", self)
+        # The QC list is the project navigator, so it stays visible on every page.
+        qcdock = self._qc_dock = QDockWidget("Annotations (QC)", self)
         qcdock.setWidget(self.qc_panel)
         self.addDockWidget(Qt.RightDockWidgetArea, qcdock)
         self.tabifyDockWidget(rdock, qcdock)   # share the lower-right space
@@ -170,7 +236,7 @@ class MainWindow(QMainWindow):
         self._build_projects_menu()
 
         # Left vertical tool rail (Photoshop-style). All tools live here.
-        rail = QToolBar("Tools", self)
+        rail = self._tool_rail = QToolBar("Tools", self)
         rail.setObjectName("ToolRail")
         rail.setMovable(False)
         rail.setOrientation(Qt.Vertical)
@@ -206,10 +272,17 @@ class MainWindow(QMainWindow):
                 self._tool_actions[tool] = act
         self._tool_actions[Tool.VIEW].setChecked(True)
 
-        # Top action bar: Undo/Redo + layer toggles on the left, Analyze on the right.
-        top = QToolBar("Actions", self)
+        # Top action bar: Home/Projects + Undo/Redo + layer toggles, Analyze on the right.
+        top = self._top_bar = QToolBar("Actions", self)
         top.setMovable(False)
         self.addToolBar(Qt.TopToolBarArea, top)
+        self._act("⌂ Home", top, self.show_welcome)
+        self.act_projects = QAction("▣ Projects", self)
+        self.act_projects.setToolTip("Browse all projects (Ctrl+P)")
+        self.act_projects.setShortcut("Ctrl+P")
+        self.act_projects.triggered.connect(self.show_projects)
+        top.addAction(self.act_projects)
+        top.addSeparator()
         self.act_undo = self._act("↶ Undo", top, self.undo, "Ctrl+Z")
         self.act_redo = self._act("↷ Redo", top, self.redo, "Ctrl+Shift+Z")
         # Also accept Ctrl+Y for redo (common on Windows).
@@ -260,6 +333,12 @@ class MainWindow(QMainWindow):
         self.nav_ribbon.next_requested.connect(lambda: self._nav_go(+1))
         self.canvas.resized.connect(self.nav_ribbon.place_bottom_right)
         self.nav_ribbon.hide()
+
+        # Progress ribbon (bottom-centre), shown only while an analysis runs.
+        self.progress_ribbon = ProgressRibbon(self.canvas)
+        self.canvas.resized.connect(
+            lambda: self.progress_ribbon.isVisible() and self.progress_ribbon.place_bottom_center())
+        self._worker = None            # keep a ref so the QThread isn't GC'd mid-run
 
     # ------------------------------------------------------------------ #
     # Annotation save / navigation (bottom-right ribbon, keyed to the QC list)
@@ -368,6 +447,7 @@ class MainWindow(QMainWindow):
         self._undo_stack.clear()
         self._redo_stack.clear()
         self._update_undo_actions()
+        self.show_canvas()                         # leave welcome/projects page
         self.ribbon.hide()
         self.act_analyze.setEnabled(True)          # image loaded → analysis available
         self.params_panel.analyze_btn.setEnabled(True)
@@ -434,6 +514,14 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ #
     # Analysis
     # ------------------------------------------------------------------ #
+    def _strategy_label(self, params) -> str:
+        """Human label for the progress ribbon: which engine is running."""
+        if params.strategy == DetectionStrategyName.MODEL and params.model_name:
+            # Prefer the model's folder name (e.g. Desmond_unet_v2) over the file.
+            name = Path(params.model_name).parent.name or Path(params.model_name).stem
+            return f"Model {name} is analyzing"
+        return "Classic Analysis"
+
     def run_analysis(self):
         if self.loaded is None:
             QMessageBox.information(self, "No image", "Open a micrograph first.")
@@ -443,17 +531,25 @@ class MainWindow(QMainWindow):
                 self, "Not calibrated",
                 "Calibrate first: draw the scale bar, enter µm/px, or use metadata.")
             return
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-        try:
-            new_result = analyze_array(self.loaded, self.calibration, self.params_panel.params())
-        except UncalibratedError as e:
-            QMessageBox.information(self, "Not calibrated", str(e))
-            return
-        except Exception as e:
-            QMessageBox.critical(self, "Analysis failed", f"{type(e).__name__}: {e}")
-            return
-        finally:
-            QApplication.restoreOverrideCursor()
+        if self._worker is not None and self._worker.isRunning():
+            return                           # ignore re-clicks while one is running
+
+        loaded, cal, params = self.loaded, self.calibration, self.params_panel.params()
+        self.act_analyze.setEnabled(False)
+        self.progress_ribbon.start(self._strategy_label(params))
+
+        def job(emit):
+            return analyze_array(loaded, cal, params, progress=emit)
+
+        worker = AnalysisWorker(job, self)
+        self._worker = worker
+        worker.progress.connect(self.progress_ribbon.set_progress)
+        worker.finished_ok.connect(self._on_analysis_done)
+        worker.failed.connect(self._on_analysis_failed)
+        worker.finished.connect(self._on_analysis_cleanup)
+        worker.start()
+
+    def _on_analysis_done(self, new_result):
         self._push_undo()                    # allow undoing the analysis
         self.result = new_result
         self.canvas.render_overlays(self.result)
@@ -464,6 +560,17 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(
             f"Analyzed: {self.result.image_stats.count} pores across "
             f"{len(self.result.plates)} plate(s).")
+
+    def _on_analysis_failed(self, message: str):
+        if message.startswith("UncalibratedError"):
+            QMessageBox.information(self, "Not calibrated", message.split(":", 1)[-1].strip())
+        else:
+            QMessageBox.critical(self, "Analysis failed", message)
+
+    def _on_analysis_cleanup(self):
+        self.progress_ribbon.stop()
+        self.act_analyze.setEnabled(True)
+        self._worker = None
 
     # ------------------------------------------------------------------ #
     # Manual corrections (become training ground truth)
@@ -690,8 +797,13 @@ class MainWindow(QMainWindow):
         for p in self.result.pores:
             by_plate.setdefault(p.plate_id, []).append(p)
         for pl in self.result.plates:
-            pl.stats = stats_ops.compute_pore_stats(by_plate.get(pl.id, []))
-            pl.pore_ids = [p.id for p in by_plate.get(pl.id, [])]
+            plate_pores = by_plate.get(pl.id, [])
+            pl.stats = stats_ops.compute_pore_stats(plate_pores)
+            pl.pore_ids = [p.id for p in plate_pores]
+            # Conductivity depends on the pore set and plate area, so it has to
+            # follow every manual add/delete/exclude and plate redraw.
+            pl.conductivity_k_um2 = compute_plate_conductivity(
+                pl.area_um2, plate_pores, self.result.params)
         self.result.image_stats = stats_ops.compute_pore_stats(self.result.pores)
         self.canvas.render_overlays(self.result)
         self.results_panel.set_result(self.result)
@@ -802,6 +914,16 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"Phloemetry — project: {Path(project.root).name}")
         self.statusBar().showMessage(f"Project: {project.root}")
         self._refresh_qc()
+        self.projects_view.set_active(project.root)
+        n = len(self._nav_paths())
+        if n:
+            self.statusBar().showMessage(
+                f"Project: {Path(project.root).name} — {n} annotated image(s). "
+                "Pick one in the Annotations (QC) panel to review.")
+        # Keep the image on screen if one is open; otherwise show the tiles so the
+        # newly-active project is visible rather than an empty canvas.
+        if self.loaded is None:
+            self.show_projects()
 
     def start_project(self):
         name, ok = QInputDialog.getText(self, "Start a project", "Project name:")
@@ -896,6 +1018,8 @@ class MainWindow(QMainWindow):
         return str(p)
 
     def batch_analyze(self):
+        if self._worker is not None and self._worker.isRunning():
+            return
         folder = QFileDialog.getExistingDirectory(self, "Folder of micrographs")
         if not folder:
             return
@@ -908,25 +1032,44 @@ class MainWindow(QMainWindow):
                                                CalibrationSource.MANUAL_SCALEBAR)) else None
         files = [f for f in sorted(Path(folder).iterdir())
                  if f.suffix.lower() in SUPPORTED_SUFFIXES]
-        results, failures = [], []
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-        try:
-            for f in files:
+        if not files:
+            QMessageBox.information(self, "No images",
+                                    "No supported micrographs found in that folder.")
+            return
+
+        n = len(files)
+
+        def job(emit):
+            results, failures = [], []
+            for i, f in enumerate(files):
+                emit(int(i * 100 / n), f"Loading images ({i + 1}/{n})")
                 try:
                     r = analyze_file(f, calibration=override, params=params)
                     img = load_image(f)
                     base = img.rgb if img.rgb is not None else img.gray
                     export_all(r, base, Path(out) / f.stem, stem=f.stem)
                     results.append(r)
-                except Exception as e:
+                except Exception as e:                       # noqa: BLE001
                     failures.append(f"{f.name}: {e}")
+                emit(int((i + 1) * 100 / n), f"Analyzing ({i + 1}/{n})")
             if results:
                 export_batch(results, out)
-        finally:
-            QApplication.restoreOverrideCursor()
-        summary = f"Analyzed {len(results)}/{len(files)} images.\nOutput: {out}"
-        if failures:
-            summary += "\n\nSkipped/failed:\n" + "\n".join(failures[:15])
+            return {"results": results, "failures": failures, "out": out, "n": n}
+
+        self.act_analyze.setEnabled(False)
+        self.progress_ribbon.start(self._strategy_label(params))
+        worker = AnalysisWorker(job, self)
+        self._worker = worker
+        worker.progress.connect(self.progress_ribbon.set_progress)
+        worker.finished_ok.connect(self._on_batch_done)
+        worker.failed.connect(self._on_analysis_failed)
+        worker.finished.connect(self._on_analysis_cleanup)
+        worker.start()
+
+    def _on_batch_done(self, res: dict):
+        summary = f"Analyzed {len(res['results'])}/{res['n']} images.\nOutput: {res['out']}"
+        if res["failures"]:
+            summary += "\n\nSkipped/failed:\n" + "\n".join(res["failures"][:15])
         QMessageBox.information(self, "Batch complete", summary)
 
     # ------------------------------------------------------------------ #
@@ -996,6 +1139,8 @@ class MainWindow(QMainWindow):
 
     def annotate_into_project(self):
         """Analyze a folder and save each result as a reviewable project annotation."""
+        if self._worker is not None and self._worker.isRunning():
+            return
         folder = QFileDialog.getExistingDirectory(self, "Folder of micrographs to annotate")
         if not folder:
             return
@@ -1009,25 +1154,46 @@ class MainWindow(QMainWindow):
         params = self.params_panel.params()      # honour the chosen strategy/model + scale
         files = [f for f in sorted(Path(folder).iterdir())
                  if f.suffix.lower() in SUPPORTED_SUFFIXES]
-        n, failures = 0, []
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-        try:
-            for f in files:
+        if not files:
+            QMessageBox.information(self, "No images",
+                                    "No supported micrographs found in that folder.")
+            return
+
+        project, n_files = self.project, len(files)
+
+        def job(emit):
+            n, failures = 0, []
+            for i, f in enumerate(files):
+                emit(int(i * 100 / n_files), f"Loading images ({i + 1}/{n_files})")
                 try:
                     r = analyze_file(f, calibration=override, params=params)
                     img = load_image(f)
-                    self.project.save_calibration(img.sha1, str(f), img.width, img.height,
-                                                  r.calibration)
-                    self.project.save_result(r)
+                    # Each project save opens its own SQLite connection, so this is
+                    # safe on the worker thread.
+                    project.save_calibration(img.sha1, str(f), img.width, img.height,
+                                             r.calibration)
+                    project.save_result(r)
                     n += 1
-                except Exception as e:
+                except Exception as e:                       # noqa: BLE001
                     failures.append(f"{f.name}: {e}")
-        finally:
-            QApplication.restoreOverrideCursor()
+                emit(int((i + 1) * 100 / n_files), f"Analyzing ({i + 1}/{n_files})")
+            return {"n": n, "n_files": n_files, "failures": failures}
+
+        self.act_analyze.setEnabled(False)
+        self.progress_ribbon.start(self._strategy_label(params))
+        worker = AnalysisWorker(job, self)
+        self._worker = worker
+        worker.progress.connect(self.progress_ribbon.set_progress)
+        worker.finished_ok.connect(self._on_annotate_done)
+        worker.failed.connect(self._on_analysis_failed)
+        worker.finished.connect(self._on_analysis_cleanup)
+        worker.start()
+
+    def _on_annotate_done(self, res: dict):
         self._refresh_qc()
-        head = f"Analyzed {n}/{len(files)} image(s) into the project."
-        if failures:
-            head += "\n\nFailed:\n" + "\n".join(failures[:10])
+        head = f"Analyzed {res['n']}/{res['n_files']} image(s) into the project."
+        if res["failures"]:
+            head += "\n\nFailed:\n" + "\n".join(res["failures"][:10])
         self._offer_review_or_export(head)
 
     def _offer_review_or_export(self, head: str):

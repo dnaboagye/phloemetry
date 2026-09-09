@@ -1,41 +1,101 @@
-# Phase 3 — trainable pore model
+# Phase 3 — trainable models
 
-The model **improves pore detection only**; the sieve-tube and plate geometry are
-still found by the robust classical pore-clustering, so the two detection paths
-(`classical` / `model`) are drop-in swappable and produce the same result shape.
+Two trained models ship with the app, selectable per run in the Analysis tab (or
+`--model` on the CLI). Both are the same small U-Net backbone; they differ in what
+they predict:
+
+| Model | Output channels | What is learned | What stays classical | Shipped? |
+|-------|-----------------|-----------------|----------------------|----------|
+| **Desmond_unet_v1** | 1 — `pore` | pore foreground only | sieve tube **and** plate geometry (classical pore-clustering) | **bundled** |
+| **Desmond_unet_v2** | 3 — `pore, plate, tube` | pore, plate **and** tube regions | nothing — all three come from the model (classical is only a fallback) | `models_experimental/` |
+
+As of 0.2.0 only **v1 is bundled** in the packaged app: v2's pore Dice is a little
+lower and its tube gain is modest, for the label-quality reason set out under
+"How to improve v2". v2 stays in `models_experimental/` and loads via **Browse for
+.onnx file…** (or `--model`).
+
+The two detection paths (`classical` / `model`) and the two models are all drop-in
+swappable and produce the same result shape.
+
+## Why v2 exists
+
+In v1 the model improved *pore* detection only: the sieve tube was still found by
+the classical pore-clustering, so the model's tube selection was **identical** to
+the classical one on almost every image (it literally was the classical one). v2
+fixes that by learning the tube and plate directly from the ground-truth region
+masks — which the dataset was already exporting and training was ignoring.
 
 ## Design
 
-- **Architecture:** a small fully-convolutional **U-Net** (`phloemetry/ml/unet.py`)
-  predicting a per-pixel pore-foreground probability.
+- **Architecture:** a small fully-convolutional **U-Net** (`phloemetry/ml/unet.py`),
+  `base=32`, four downsampling levels. The output head has `out_channels` maps;
+  each channel is an **independent sigmoid mask**, not a softmax over classes (a
+  pore pixel is simultaneously a plate and tube pixel, so the regions overlap).
+- **Channel order (v2):** `[pore, plate, tube]` — defined once in
+  `train.CHANNELS_V2` and mirrored in `OnnxPredictor.CHANNELS_V2`. The order is the
+  model's output-channel order; do not reorder one without the other.
 - **Train with PyTorch, ship with ONNX.** Training uses `phloemetry[train]`
-  (torch). The trained net is exported to `model.onnx`; the desktop app runs it via
-  **ONNX Runtime** (`phloemetry[ml]`) — no torch in the shipped app, fully offline.
-- **Inference → instances.** `OnnxPredictor` returns a probability map; the model
-  strategy turns it into pore instances with the same seed + watershed used by the
-  classical detector (`pores.pores_from_probability`), then finds the tube by
-  pore-clustering (`ModelStrategy` in `core/strategy.py`). Large images are tiled
-  with overlap to bound memory.
+  (torch, Apple-Silicon MPS supported). The net is exported to `model.onnx`; the
+  desktop app runs it via **ONNX Runtime** (`phloemetry[ml]`) — no torch in the
+  shipped app, fully offline. Export is fixed-shape input `(1,1,H,W)` with dynamic
+  H/W; output is `(1,C,H,W)`.
+- **Inference → regions + instances** (`ModelStrategy` in `core/strategy.py`):
+  - `OnnxPredictor.n_channels` is read from the model, so **v1 (1-ch) and v2 (3-ch)
+    both load** with no code change. `predict()` returns the pore channel `(H,W)`;
+    `predict_all()` returns every channel `(C,H,W)`.
+  - **Tube:** for a 3-channel model the tube is `clean_region_mask(tube_prob ≥ 0.5)`
+    (largest connected component, holes filled). If that channel is empty it falls
+    back to the classical pore-clustering, so the path is always robust.
+  - **Plate:** the learned plate channel, clipped to the tube; falls back to the
+    convex hull of the detected pores when the channel is weak.
+  - **Pores:** `pores.pores_from_probability` turns the pore channel into instances
+    with the same seed + intensity watershed the classical detector uses. Large
+    images are tiled with overlap to bound memory.
 
 ## Workflow
 
-```
+```bash
 # 1. Accumulate + review annotations (Phase 2), then export a dataset:
-phloemetry annotate "Training SEM Micrographs" --project my_project
-#   ...review/correct in the GUI...
 phloemetry dataset my_project -o my_dataset
+#   the dataset already contains masks/pores_binary, masks/plate, masks/tube
 
-# 2. Train (needs a GPU for reasonable speed; developer machine):
+# 2. Train (developer machine; MPS/CUDA GPU recommended):
 pip install 'phloemetry[train]'
-phloemetry train my_dataset -o Desmond_unet_v1 --epochs 100
 
-# 3. Use the trained model:
-phloemetry analyze "new_images" --model Desmond_unet_v1/model.onnx -o out/
-#   or in the GUI: Analysis tab → Strategy = model → Choose model (.onnx)…
+#   v1-style, pores only (1-channel):
+phloemetry train my_dataset -o Desmond_unet_v1 --epochs 150
+
+#   v2, learn tube + plate + pores (3-channel):
+phloemetry train my_dataset -o Desmond_unet_v2 --epochs 150 --multi-region
+
+# 3. Use a trained model:
+phloemetry analyze "new_images" --model Desmond_unet_v2/model.onnx -o out/
+#   or in the GUI: Analysis tab → Strategy = model → pick the built-in model.
 ```
 
-`phloemetry train` writes `Desmond_unet_v1/model.onnx` and `Desmond_unet_v1/model_card.json`
-(architecture, epochs, best validation Dice, train/val counts, provenance).
+`phloemetry train` writes `<name>/model.onnx` and `<name>/model_card.json`
+(architecture, `output_channels`, epochs, best mean validation Dice,
+**per-channel** Dice, train/val counts, provenance). Models placed under
+`phloemetry/models/<name>/` are auto-discovered and appear as built-in options.
+
+## Measured performance (current bundled models)
+
+Trained on 89 / validated on 22 of the reviewed micrographs (14,799 pores).
+
+| Model | Val Dice — pore | plate | tube |
+|-------|-----------------|-------|------|
+| Desmond_unet_v1 | **0.929** | — | — |
+| Desmond_unet_v2 | 0.909 | 0.785 | 0.786 |
+
+**Learned tube vs classical tube** (IoU against the ground-truth tube masks, 22
+val images): v2 **0.697** vs classical **0.655**; v2's tube is closer to ground
+truth on 10 of 22 images and, unlike v1, is genuinely independent of the classical
+result.
+
+**Tradeoff, stated plainly:** v2 spreads one small network across three tasks, so
+its pore Dice (0.909) is slightly below v1's pore-only 0.929. Both models ship —
+use v1 when only pore accuracy matters, v2 when you want the model to choose the
+tube and plate too.
 
 ## Data contract
 
@@ -43,18 +103,49 @@ The trainer reads a dataset from `phloemetry dataset` (see
 [`DATA_SCHEMA.md`](DATA_SCHEMA.md) / `core/dataset.py`):
 
 - input image: `images/<name>` (grayscale, normalized to `[0,1]`),
-- target: `masks/pores_binary/<stem>.png` (0/255 pore foreground),
+- targets (one PNG per channel, 0/255): `masks/pores_binary/<stem>.png`,
+  `masks/plate/<stem>.png`, `masks/tube/<stem>.png`,
 - `splits.json` for the train/val split.
 
 Instance masks (`masks/pores_instance/`) and COCO annotations are also exported, so
 the same dataset can train a Cellpose-style instance model instead if preferred.
 
-## Status & limitations
+## How to improve v2
 
-- The **infrastructure** (training script, ONNX inference, `ModelStrategy`, model
-  selection in CLI/GUI) is complete and tested end-to-end with a stand-in ONNX
-  model. A *trained* model still requires accumulating and reviewing a good batch of
-  annotations and running `phloemetry train` on a GPU machine.
-- v1 predicts pore foreground only; a **boundary channel** (to further improve
-  splitting of touching pores) and dedicated **plate/tube models** are natural
-  extensions. The dataset already exports the masks needed for both.
+The v2 tube is a real but modest win (IoU ~0.70). Concrete levers, roughly in
+order of expected payoff per unit effort:
+
+1. **More labelled tubes/plates.** 89 training images is small for a three-task
+   model, and the tube is a large, comparatively ambiguous region. Review and add
+   more micrographs (each corrected annotation is saved as ground truth), then
+   re-export and retrain. This is the single biggest lever.
+2. **Clean the tube/plate ground truth.** Many plate masks in the current set are
+   auto-generated convex hulls that were never hand-corrected, so the model is
+   partly learning the classical heuristic rather than the true boundary. Redraw
+   tube/plate outlines on a subset in the GUI; even 20–30 carefully corrected
+   plates materially sharpen those channels.
+3. **Weight the region losses.** Training currently sums an equal BCE+Dice loss
+   over all three channels. Up-weighting the tube (and plate) loss, or adding a
+   boundary-aware term, trades a little pore Dice for a better tube — appropriate
+   now that pore detection is already strong. (`train_model`, the loss in the epoch
+   loop.)
+4. **Give the model more capacity.** Bump the U-Net base channels with
+   `phloemetry train ... --base 48` (or 64). The net is only ~7.7 MB at base 32; a
+   larger backbone costs little at inference via ONNX and helps the harder
+   tube/plate channels most. `base` is recorded in each model card.
+5. **Longer / scheduled training.** 150 epochs at a flat `lr=1e-3`. A cosine or
+   step LR decay and 200–300 epochs typically add a couple of Dice points on the
+   region channels without overfitting, given the augmentation already in place.
+6. **Post-process the tube.** The learned tube is cleaned with
+   `clean_region_mask` (largest component + fill holes). Adding a convex-hull or
+   smoothing step, or snapping to the bright wall ring detected classically, would
+   regularize occasional ragged edges — a cheap inference-time gain with no
+   retraining.
+7. **Test-time augmentation.** Averaging predictions over flips/rotations (the same
+   augmentations used in training) is a standard, retraining-free way to lift
+   segmentation IoU a little.
+
+A note on evaluation: report tube quality on a **held-out test split** separate
+from the val split that selects the model, and — ideally — against tube masks
+corrected by a second annotator, so the 0.70 is measured against a trustworthy
+reference rather than one person's outlines.

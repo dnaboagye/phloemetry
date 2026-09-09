@@ -145,7 +145,8 @@ def export_excel(result: ImageAnalysisResult, path: str | Path) -> Path:
 # --------------------------------------------------------------------------- #
 _IMG_COLS = ["ImageID", "Tube Area (µm²)", "Plate Area (µm²)", "Number of Pores",
              "Total Pore Area (µm²)", "Porosity", "Mean Pore Area (µm²)",
-             "Min Pore Area (µm²)", "Max Pore Area (µm²)", "Median Pore Area (µm²)"]
+             "Min Pore Area (µm²)", "Max Pore Area (µm²)", "Median Pore Area (µm²)",
+             "Conductivity k (µm²)"]
 _PORE_COLS = ["Pore Label", "Pore Area (µm²)"]
 
 
@@ -159,6 +160,11 @@ def _image_summary(result: ImageAnalysisResult) -> dict:
     tube_area = result.tubes[0].area_um2 if result.tubes else 0.0
     plate_area = sum(pl.area_um2 for pl in result.plates)
     porosity = (s.total_pore_area_um2 / plate_area) if plate_area > 0 else 0.0
+    # k is per plate; sum over plates (single-tube images have one). Blank rather
+    # than 0 when the user did not supply sieve element length / plate thickness.
+    ks = [pl.conductivity_k_um2 for pl in result.plates
+          if getattr(pl, "conductivity_k_um2", None) is not None]
+    k_total = round(sum(ks), 4) if ks else ""
     return {
         "ImageID": image_id(result),
         "Tube Area (µm²)": round(tube_area, 4),
@@ -170,6 +176,7 @@ def _image_summary(result: ImageAnalysisResult) -> dict:
         "Min Pore Area (µm²)": round(s.min_area_um2, 4),
         "Max Pore Area (µm²)": round(s.max_area_um2, 4),
         "Median Pore Area (µm²)": round(s.median_area_um2, 4),
+        "Conductivity k (µm²)": k_total,
     }
 
 
@@ -332,7 +339,8 @@ def export_project_pdf(results, path: str | Path) -> Path:
     pdf.set_font("Helvetica", "", 9)
     pdf.cell(0, 6, f"{len(results)} image(s)", ln=1)
     pdf.ln(2)
-    widths = [62, 24, 24, 18, 27, 16, 26, 24, 24, 27]   # one per _IMG_COLS entry
+    # One width per _IMG_COLS entry (A4 landscape usable width is ~273 mm).
+    widths = [55, 22, 22, 17, 25, 15, 24, 22, 22, 25, 24]
     headers = _IMG_COLS
 
     def header():

@@ -153,7 +153,52 @@ porosity = total_included_pore_area / plate_area     (0..1, guarded for area 0)
 An image-level aggregate is computed across all plates. The batch summary uses
 image totals: `porosity = Σ pore area / Σ plate area`.
 
-## 7. Reproducibility
+## 7. Sieve tube–specific conductivity (k)
+
+Optional, and **off unless the user supplies two inputs** that a face-on
+micrograph cannot provide. Implemented in `core/conductivity.py` after
+Mullendore, Windt, Van As & Knoblauch (2010), *Plant Cell* 22:579–593
+([10.1105/tpc.109.070094](https://doi.org/10.1105/tpc.109.070094)).
+
+That paper gives two forms. We implement their **equation 2**, which sums over
+every individual pore rather than assuming `Np` pores of average size — the form
+they used, and the one Phloemetry can evaluate exactly because it measures each
+pore separately:
+
+```
+k = [ ( Σ_p  rp⁴ / (8·lp) )⁻¹  +  ( r⁴ / (8·l) )⁻¹ ]⁻¹ · ( l / r² )      (µm²)
+```
+
+The first term is the sieve plate (its pores acting together), the second the
+sieve element lumen; the reciprocal-of-reciprocals combines them.
+
+**Radii come from areas.** Pores and plates are not circular, so the paper
+converts area to an equivalent radius, `r = √(a/π)` — "a kind of mathematical
+rounding to receive an accurate average radius" — taking the pore radius from
+**pore area** and the sieve element radius r from **sieve plate area**. We follow
+that convention exactly and evaluate `r⁴ = (a/π)²`, so no square roots are needed.
+Only *included* pores contribute (the same set behind porosity), and k is
+recomputed after every manual pore/plate correction.
+
+**User inputs** (Mullendore et al. took both from longitudinal sections):
+
+| Symbol | Meaning | Where it comes from |
+|--------|---------|---------------------|
+| `l`  | sieve element length (µm) | longitudinal sections, per species/sample |
+| `lp` | sieve plate thickness (µm) | longitudinal sections, per species/sample |
+
+**Reported values.** `None` (blank in exports) when l/lp are not supplied, which
+is deliberately distinct from `0.0` — the latter is a real result meaning a plate
+with no open pores.
+
+> Caveat worth knowing when comparing numbers: the paper's *averaged* form
+> (equation 1) carries a pore entrance/exit term `(8·lp + 3π·rp)` that equation 2,
+> as printed, does not — it uses plain Poiseuille flow `rp⁴/(8·lp)` per pore. That
+> omission is part of why the authors found k "significantly higher when
+> calculated in the latter way." Our k is directly comparable to their per-pore
+> values, but runs higher than a Sampson-corrected calculation.
+
+## 8. Reproducibility
 
 Each result stores the full `AnalysisParams`, the `Calibration` (incl. source and
 uncertainty), the app version, the image SHA-1, and UTC timestamp. Re-running with

@@ -27,9 +27,16 @@ class _DoubleConv(nn.Module):
 
 
 class UNet(nn.Module):
-    """1-channel-in, 1-channel-out (logits) U-Net with 4 downsampling levels."""
+    """1-channel-in, ``out_channels``-out (logits) U-Net with 4 downsampling levels.
 
-    def __init__(self, base: int = 32):
+    ``out_channels`` selects how many independent per-pixel masks the model
+    predicts. The original pore-only model uses 1; the multi-region model
+    (Desmond_unet_v2) uses 3 for [pore, plate, tube] in that channel order. Each
+    output channel is an independent sigmoid mask (they overlap: a pore pixel is
+    also a plate and tube pixel), not a softmax over classes.
+    """
+
+    def __init__(self, base: int = 32, out_channels: int = 1):
         super().__init__()
         c = [base, base * 2, base * 4, base * 8]
         self.d0 = _DoubleConv(1, c[0])
@@ -43,7 +50,7 @@ class UNet(nn.Module):
         self.u1 = _DoubleConv(c[2], c[1])
         self.up0 = nn.ConvTranspose2d(c[1], c[0], 2, stride=2)
         self.u0 = _DoubleConv(c[1], c[0])
-        self.head = nn.Conv2d(c[0], 1, 1)
+        self.head = nn.Conv2d(c[0], out_channels, 1)
 
     def forward(self, x):
         x0 = self.d0(x)

@@ -164,6 +164,26 @@ class SegmentationParams(BaseModel):
         return float(lo), float(hi)
 
 
+class ConductivityParams(BaseModel):
+    """Inputs for sieve tube–specific conductivity k (Mullendore et al., 2010).
+
+    Sieve element length (l) and sieve plate thickness (lp) cannot be measured
+    from a face-on micrograph — Mullendore et al. took both from longitudinal
+    sections — so they are supplied by the user, per species/sample. When
+    ``enabled`` is off (or either value is 0) k is simply not reported.
+    """
+
+    enabled: bool = False
+    sieve_element_length_um: float = Field(
+        default=0.0, ge=0.0, description="l — sieve element length (µm), from longitudinal views.")
+    plate_thickness_um: float = Field(
+        default=0.0, ge=0.0, description="lp — sieve plate thickness (µm), from longitudinal views.")
+
+    def is_usable(self) -> bool:
+        return bool(self.enabled and self.sieve_element_length_um > 0
+                    and self.plate_thickness_um > 0)
+
+
 class AnalysisParams(BaseModel):
     """The complete, serializable parameter set for one analysis run."""
 
@@ -172,6 +192,7 @@ class AnalysisParams(BaseModel):
     preprocessing: PreprocessingParams = Field(default_factory=PreprocessingParams)
     segmentation: SegmentationParams = Field(default_factory=SegmentationParams)
     pores: PoreParams = Field(default_factory=PoreParams)
+    conductivity: ConductivityParams = Field(default_factory=ConductivityParams)
 
     # pydantic v2: `model_` prefix is reserved; silence the protected-namespace warning.
     model_config = {"protected_namespaces": ()}
@@ -237,6 +258,9 @@ class PlateMeasurement(BaseModel):
     tube_id: Optional[int] = None        # parent sieve tube, if attributed
     pore_ids: list[int] = Field(default_factory=list)
     stats: PoreStats = Field(default_factory=PoreStats)
+    # Sieve tube–specific conductivity k (µm²), per Mullendore et al. 2010.
+    # None when the user has not supplied sieve element length / plate thickness.
+    conductivity_k_um2: Optional[float] = None
 
     @property
     def porosity(self) -> float:

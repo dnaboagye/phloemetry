@@ -1,0 +1,26 @@
+{
+  "name": "Desmond_unet_v2",
+  "app_version": "0.1.0",
+  "created_utc": "2026-07-17T19:18:00.870955+00:00",
+  "arch": "unet",
+  "base_channels": 32,
+  "input": "1x1xHxW float [0,1]",
+  "output_channels": [
+    "pore",
+    "plate",
+    "tube"
+  ],
+  "output": "pore + plate + tube foreground probability (independent sigmoids)",
+  "epochs": 150,
+  "crop": 256,
+  "lr": 0.001,
+  "n_train": 89,
+  "n_val": 22,
+  "best_val_dice": 0.8267,
+  "val_dice_per_channel": {
+    "pore": 0.9092,
+    "plate": 0.7852,
+    "tube": 0.7857
+  },
+  "dataset_dir": "Sample Measurements"
+}

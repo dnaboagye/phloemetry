@@ -46,12 +46,23 @@ class CallablePredictor:
 
 
 class OnnxPredictor:
-    """Run a U-Net ONNX model to produce a pore-probability map.
+    """Run a U-Net ONNX model to produce per-pixel probability maps.
 
-    The model is expected to take input ``(1, 1, H, W)`` float32 in [0, 1] and
-    output ``(1, 1, H, W)`` logits or probabilities. If the output looks like
-    logits (values outside [0, 1]), a sigmoid is applied.
+    The model takes input ``(1, 1, H, W)`` float32 in [0, 1] and outputs
+    ``(1, C, H, W)`` logits or probabilities (sigmoid applied if it looks like
+    logits). ``C`` is discovered from the model:
+
+    * ``C == 1`` — the original pore-only model (Desmond_unet_v1).
+    * ``C == 3`` — the multi-region model (Desmond_unet_v2), channel order
+      ``[pore, plate, tube]``.
+
+    :meth:`predict` always returns the pore channel as ``(H, W)`` so existing
+    callers are unaffected; :meth:`predict_all` returns every channel as
+    ``(C, H, W)`` for strategies that use the learned plate/tube.
     """
+
+    #: Output-channel order of the multi-region model, mirrored from training.
+    CHANNELS_V2 = ("pore", "plate", "tube")
 
     def __init__(self, model_path: str | Path, *, tile: int = 1024, overlap: int = 64,
                  providers: list[str] | None = None):
@@ -67,31 +78,41 @@ class OnnxPredictor:
         self._sess = ort.InferenceSession(
             self.model_path, providers=providers or ["CPUExecutionProvider"])
         self._input = self._sess.get_inputs()[0].name
+        # Output channel count from the model's declared shape (static in export).
+        out_shape = self._sess.get_outputs()[0].shape
+        self.n_channels = int(out_shape[1]) if len(out_shape) >= 2 and isinstance(
+            out_shape[1], int) else 1
         self.tile = int(tile)
         self.overlap = int(overlap)
 
     def _run(self, chip: np.ndarray) -> np.ndarray:
-        """Run one padded chip ``(1,1,h,w)`` float32; return prob ``(h,w)``."""
+        """Run one padded chip ``(1,1,h,w)`` float32; return probs ``(C,h,w)``."""
         padded, (h, w) = _pad_to_multiple(chip, 16)
         out = self._sess.run(None, {self._input: padded})[0]
-        out = np.asarray(out)[0, 0, :h, :w].astype(np.float32)
+        out = np.asarray(out)[0, :, :h, :w].astype(np.float32)      # (C, h, w)
         if out.min() < 0.0 or out.max() > 1.0:          # logits -> sigmoid
             out = 1.0 / (1.0 + np.exp(-out))
         return out
 
-    def predict(self, gray: np.ndarray) -> np.ndarray:
+    def predict_all(self, gray: np.ndarray) -> np.ndarray:
+        """Return every output channel as a ``(C, H, W)`` float32 map in [0, 1]."""
         g = gray.astype(np.float32) / 255.0
         h, w = g.shape
         if max(h, w) <= self.tile:
             return self._run(g[None, None])
         # Tiled inference with overlap; average the overlapping predictions.
-        prob = np.zeros((h, w), np.float32)
+        c = self.n_channels
+        prob = np.zeros((c, h, w), np.float32)
         weight = np.zeros((h, w), np.float32)
         step = self.tile - self.overlap
         for y0 in range(0, h, step):
             for x0 in range(0, w, step):
                 y1, x1 = min(y0 + self.tile, h), min(x0 + self.tile, w)
                 chip = g[y0:y1, x0:x1][None, None]
-                prob[y0:y1, x0:x1] += self._run(chip)
+                prob[:, y0:y1, x0:x1] += self._run(chip)
                 weight[y0:y1, x0:x1] += 1.0
-        return prob / np.maximum(weight, 1e-6)
+        return prob / np.maximum(weight, 1e-6)[None]
+
+    def predict(self, gray: np.ndarray) -> np.ndarray:
+        """Return the pore-foreground probability as ``(H, W)`` (channel 0)."""
+        return self.predict_all(gray)[0]

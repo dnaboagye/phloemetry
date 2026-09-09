@@ -234,10 +234,41 @@ class ParamsPanel(QWidget):
         for cb in (self.exclude_edge, self.watershed, self.subtract_bg, self.clahe):
             lay.addWidget(cb)
 
+        # --- Sieve tube–specific conductivity (Mullendore et al. 2010) --------
+        # l and lp cannot be measured face-on; the user supplies them per
+        # species/sample from longitudinal sections.
+        self.k_enabled = QCheckBox("Compute sieve tube–specific conductivity (k)")
+        self.k_enabled.setToolTip(
+            "k after Mullendore et al. (2010), summed over every measured pore.\n"
+            "Needs sieve element length and plate thickness from longitudinal views.")
+        self.k_enabled.toggled.connect(self._on_k_toggled)
+        lay.addWidget(self.k_enabled)
+
+        kform = QFormLayout()
+        self.k_length = QDoubleSpinBox()
+        self.k_length.setRange(0.0, 1e6)
+        self.k_length.setDecimals(2)
+        self.k_length.setSuffix(" µm")
+        self.k_length.setToolTip("l — sieve element length, from longitudinal sections")
+        kform.addRow("Sieve element length (l)", self.k_length)
+
+        self.k_thickness = QDoubleSpinBox()
+        self.k_thickness.setRange(0.0, 1e6)
+        self.k_thickness.setDecimals(3)
+        self.k_thickness.setSuffix(" µm")
+        self.k_thickness.setToolTip("lp — sieve plate thickness, from longitudinal sections")
+        kform.addRow("Sieve plate thickness (lp)", self.k_thickness)
+        lay.addLayout(kform)
+        self._on_k_toggled(False)
+
         self.analyze_btn = QPushButton("Analyze")
         self.analyze_btn.clicked.connect(self.analyze_requested)
         lay.addWidget(self.analyze_btn)
         lay.addStretch(1)
+
+    def _on_k_toggled(self, on: bool):
+        for w in (self.k_length, self.k_thickness):
+            w.setEnabled(on)
 
     def _on_strategy_changed(self, text: str):
         self.model_combo.setEnabled(text == DetectionStrategyName.MODEL.value)
@@ -270,6 +301,9 @@ class ParamsPanel(QWidget):
         p.pores.watershed = self.watershed.isChecked()
         p.preprocessing.subtract_background = self.subtract_bg.isChecked()
         p.preprocessing.clahe = self.clahe.isChecked()
+        p.conductivity.enabled = self.k_enabled.isChecked()
+        p.conductivity.sieve_element_length_um = self.k_length.value()
+        p.conductivity.plate_thickness_um = self.k_thickness.value()
         return p
 
 

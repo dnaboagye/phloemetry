@@ -67,6 +67,32 @@ class Project:
                 );
                 """
             )
+            # Migration: `reviewed` lets the Projects tiles show review progress
+            # without parsing every (large) result JSON.
+            cols = {r["name"] for r in c.execute("PRAGMA table_info(results)")}
+            if "reviewed" not in cols:
+                c.execute("ALTER TABLE results ADD COLUMN reviewed INTEGER DEFAULT 0")
+
+    def summary(self) -> dict:
+        """Cheap counts for the Projects view (index only, no JSON parsing)."""
+        info = {"name": self.root.name, "path": str(self.root),
+                "n_images": 0, "n_analyzed": 0, "n_reviewed": 0, "n_pores": 0}
+        try:
+            meta = json.loads((self.root / "project.json").read_text(encoding="utf-8"))
+            info["name"] = meta.get("name") or self.root.name
+        except Exception:
+            pass
+        try:
+            with self._connect() as c:
+                info["n_images"] = c.execute("SELECT COUNT(*) FROM images").fetchone()[0]
+                row = c.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(n_pores),0), "
+                    "COALESCE(SUM(CASE WHEN reviewed THEN 1 ELSE 0 END),0) FROM results"
+                ).fetchone()
+                info["n_analyzed"], info["n_pores"], info["n_reviewed"] = row[0], row[1], row[2]
+        except Exception:
+            pass
+        return info
 
     # ---- paths ---- #
     def annotation_path(self, stem: str) -> Path:
@@ -107,14 +133,17 @@ class Project:
         porosity = (result.image_stats.total_pore_area_um2 / total_plate) if total_plate else 0.0
         with self._connect() as c:
             c.execute(
-                "INSERT INTO results(sha1,result_path,n_tubes,n_plates,n_pores,porosity,created_utc) "
-                "VALUES(?,?,?,?,?,?,?) ON CONFLICT(sha1) DO UPDATE SET "
+                "INSERT INTO results(sha1,result_path,n_tubes,n_plates,n_pores,porosity,"
+                "created_utc,reviewed) "
+                "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(sha1) DO UPDATE SET "
                 "result_path=excluded.result_path,n_tubes=excluded.n_tubes,"
                 "n_plates=excluded.n_plates,n_pores=excluded.n_pores,"
-                "porosity=excluded.porosity,created_utc=excluded.created_utc",
+                "porosity=excluded.porosity,created_utc=excluded.created_utc,"
+                "reviewed=excluded.reviewed",
                 (result.image_sha1 or stem, str(ann_path), len(result.tubes),
                  len(result.plates), result.image_stats.count, porosity,
-                 dt.datetime.now(dt.timezone.utc).isoformat()),
+                 dt.datetime.now(dt.timezone.utc).isoformat(),
+                 1 if getattr(result, "reviewed", False) else 0),
             )
         return ann_path
 
