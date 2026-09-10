@@ -92,6 +92,15 @@ class Project:
                 info["n_analyzed"], info["n_pores"], info["n_reviewed"] = row[0], row[1], row[2]
         except Exception:
             pass
+        if not info["n_analyzed"]:
+            # Annotations written before the index tracked them (or copied in by
+            # hand) would otherwise show as "0 analyzed". Counting the sidecars is
+            # a directory listing, so tiles stay fast even with many projects.
+            try:
+                info["n_analyzed"] = sum(
+                    1 for _ in (self.root / "annotations").glob("*_result.json"))
+            except Exception:
+                pass
         return info
 
     # ---- paths ---- #

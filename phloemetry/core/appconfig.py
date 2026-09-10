@@ -36,13 +36,42 @@ def known_projects() -> list[dict]:
 
 
 def register_project(path: str | Path, name: str | None = None) -> None:
-    """Add or refresh a project in the registry (keyed by absolute path)."""
+    """Add or refresh a project in the registry (keyed by absolute path).
+
+    Preserves any recorded resume point (``last_image``) for that project.
+    """
     path = str(Path(path).resolve())
     name = name or Path(path).name
     now = _dt.datetime.now(_dt.timezone.utc).isoformat()
+    previous = {str(Path(e["path"]).resolve()): e for e in _load()}
     entries = [e for e in _load() if str(Path(e["path"]).resolve()) != path]
-    entries.append({"name": name, "path": path, "last_opened": now})
+    entry = {"name": name, "path": path, "last_opened": now}
+    prior = previous.get(path)
+    if prior and prior.get("last_image"):
+        entry["last_image"] = prior["last_image"]
+    entries.append(entry)
     _save(entries)
+
+
+def set_last_image(project_path: str | Path, image_path: str | Path) -> None:
+    """Remember which image was open, so a project can resume where it left off."""
+    project_path = str(Path(project_path).resolve())
+    entries = _load()
+    for e in entries:
+        if str(Path(e["path"]).resolve()) == project_path:
+            e["last_image"] = str(image_path)
+            _save(entries)
+            return
+
+
+def last_image(project_path: str | Path) -> str | None:
+    """The resume point for a project, if one was recorded and still exists."""
+    project_path = str(Path(project_path).resolve())
+    for e in _load():
+        if str(Path(e["path"]).resolve()) == project_path:
+            img = e.get("last_image")
+            return img if img and Path(img).exists() else None
+    return None
 
 
 def forget_project(path: str | Path) -> None:

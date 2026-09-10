@@ -437,11 +437,14 @@ class MainWindow(QMainWindow):
     # Annotation save / navigation (bottom-right ribbon, keyed to the QC list)
     # ------------------------------------------------------------------ #
     def _nav_paths(self) -> list[str]:
-        """Project image paths in the same order the QC panel lists them."""
+        """Project image paths in the same order the QC panel lists them.
+
+        Reads the index rather than parsing every annotation JSON: this runs on
+        each project activation and on every step through the review list.
+        """
         if self.project is None:
             return []
-        return [r.image_path for r in
-                sorted(self.project.all_results(), key=lambda r: Path(r.image_path).name)]
+        return [i["path"] for i in self.project.qc_items()]
 
     def _update_nav_ribbon(self):
         in_project = len(self._nav_paths()) > 1
@@ -542,6 +545,9 @@ class MainWindow(QMainWindow):
         self._update_undo_actions()
         self.show_canvas()                         # leave welcome/projects page
         self.ribbon.hide()
+        if self.project is not None:
+            # Remember the resume point so "Continue" returns to this image.
+            appconfig.set_last_image(self.project.root, path)
         self._set_analyze_enabled(True)            # image loaded → analysis available
         self._update_nav_ribbon()
         base = self.loaded.rgb if self.loaded.rgb is not None else self.loaded.gray
@@ -1038,10 +1044,112 @@ class MainWindow(QMainWindow):
             "Next: Projects → Analyze folder into project… to bulk-analyze a folder.")
 
     def _open_project_path(self, path: str):
+        """Open a project chosen from a tile, then ask how to enter it.
+
+        Attaching the project alone used to leave the user on the Projects page
+        with nothing loaded and no obvious next step, so offer the ways in.
+        """
         try:
-            self._activate_project(Project.open(path))
+            project = Project.open(path)
         except Exception as e:
             QMessageBox.critical(self, "Project error", str(e))
+            return
+        self._activate_project(project)
+        self._offer_project_entry(project)
+
+    def _resume_path(self) -> str | None:
+        """Where "Continue" should land: last image open, else first unreviewed."""
+        if self.project is None:
+            return None
+        last = appconfig.last_image(self.project.root)
+        if last:
+            return last
+        for item in self.project.qc_items():
+            if not item["reviewed"] and not item["missing"]:
+                return item["path"]
+        paths = self._nav_paths()
+        return paths[0] if paths else None
+
+    def _offer_project_entry(self, project: Project):
+        """Ask what to do with the project just chosen."""
+        items = project.qc_items()
+        n = len(items)
+        reviewed = sum(1 for i in items if i["reviewed"])
+        resume = self._resume_path()
+
+        box = QMessageBox(self)
+        box.setWindowTitle(Path(project.root).name)
+        if n:
+            box.setText(f"<b>{Path(project.root).name}</b><br>"
+                        f"{n} analyzed image(s) · {reviewed} reviewed")
+            detail = (f"Continue picks up at {Path(resume).name}."
+                      if resume else "Nothing left to review.")
+            box.setInformativeText(detail)
+        else:
+            box.setText(f"<b>{Path(project.root).name}</b><br>No analyzed images yet.")
+            box.setInformativeText(
+                "Analyze a folder into this project to start, or just open it.")
+
+        btn_continue = box.addButton("Continue", QMessageBox.AcceptRole) if resume else None
+        btn_restart = box.addButton("Start from first image",
+                                    QMessageBox.ActionRole) if n else None
+        btn_folder = box.addButton("Analyze a folder…", QMessageBox.ActionRole)
+        btn_reveal = box.addButton("Reveal in Finder", QMessageBox.ActionRole)
+        btn_forget = box.addButton("Remove from list", QMessageBox.DestructiveRole)
+        box.addButton("Close", QMessageBox.RejectRole)
+        if btn_continue is not None:
+            box.setDefaultButton(btn_continue)
+        box.exec()
+        clicked = box.clickedButton()
+
+        if btn_continue is not None and clicked is btn_continue:
+            self._qc_open(resume)
+        elif btn_restart is not None and clicked is btn_restart:
+            paths = self._nav_paths()
+            if paths:
+                self._qc_open(paths[0])
+        elif clicked is btn_folder:
+            self.annotate_into_project()
+        elif clicked is btn_reveal:
+            self._reveal(project.root)
+        elif clicked is btn_forget:
+            self._forget_project(project)
+
+    @staticmethod
+    def _reveal(path):
+        """Show a folder in the OS file manager."""
+        import subprocess
+        import sys
+        p = str(path)
+        try:
+            if sys.platform == "darwin":
+                subprocess.Popen(["open", p])
+            elif sys.platform.startswith("win"):
+                subprocess.Popen(["explorer", p])
+            else:
+                subprocess.Popen(["xdg-open", p])
+        except Exception:
+            pass
+
+    def _forget_project(self, project: Project):
+        """Drop a project from the Projects list. Files are never touched."""
+        name = Path(project.root).name
+        ok = QMessageBox.question(
+            self, "Remove from list",
+            f"Remove <b>{name}</b> from the Projects list?<br><br>"
+            "This only clears it from this list. Nothing on disk is deleted — the "
+            "folder, its micrographs and its annotations all stay where they are, "
+            "and you can add it back with “Open folder…”.",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if ok != QMessageBox.Yes:
+            return
+        appconfig.forget_project(project.root)
+        if self.project is not None and Path(self.project.root) == Path(project.root):
+            self.project = None
+            self._refresh_qc()
+            self.projects_view.set_active(None)
+        self.show_projects()
+        self.statusBar().showMessage(f"Removed “{name}” from the list. Files were not deleted.")
 
     def open_project(self):
         path = QFileDialog.getExistingDirectory(self, "Choose or create a project folder")
@@ -1054,6 +1162,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Project error", str(e))
             return
         self._activate_project(proj)
+        self._offer_project_entry(proj)
 
     def save_to_project(self):
         if self.result is None or self.loaded is None:
