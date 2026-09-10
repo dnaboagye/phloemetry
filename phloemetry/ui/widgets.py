@@ -172,12 +172,19 @@ class ParamsPanel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         lay = QVBoxLayout(self)
+        lay.setSpacing(8)
 
-        form = QFormLayout()
+        # --- Analysis mode (+ the model picker, shown only in model mode) ----
+        self._mode_form = QFormLayout()
         self.strategy = QComboBox()
-        self.strategy.addItems([s.value for s in DetectionStrategyName])
-        self.strategy.currentTextChanged.connect(self._on_strategy_changed)
-        form.addRow("Strategy", self.strategy)
+        # Display friendly labels; carry the schema value as item data.
+        self.strategy.addItem("Classical", DetectionStrategyName.CLASSICAL.value)
+        self.strategy.addItem("Model (trained)", DetectionStrategyName.MODEL.value)
+        self.strategy.setToolTip(
+            "Classical: explicit image processing, no training needed.\n"
+            "Model: a trained network — pick which one below.")
+        self.strategy.currentIndexChanged.connect(self._on_strategy_changed)
+        self._mode_form.addRow("Analysis mode", self.strategy)
 
         # Model selector: built-in (bundled) models + a "Browse…" entry.
         from ..paths import bundled_models
@@ -188,24 +195,34 @@ class ParamsPanel(QWidget):
         for name in self._bundled:
             self.model_combo.addItem(f"{name}  (built-in)", self._bundled[name])
         self.model_combo.addItem(self._browse_label, None)
-        self.model_combo.setEnabled(False)
         self.model_combo.currentIndexChanged.connect(self._on_model_changed)
-        form.addRow("Model", self.model_combo)
+        self._mode_form.addRow("Model", self.model_combo)
+        self._model_row = self._mode_form.rowCount() - 1
         # Select the first built-in model by default, if any.
         if self._bundled:
             self._model_path = next(iter(self._bundled.values()))
+        lay.addLayout(self._mode_form)
+        self._on_strategy_changed()          # hide the Model row until it applies
+
+        # --- Pore selection conditions --------------------------------------
+        self.sec_pores = CollapsibleSection("Pore selection conditions")
+        pv = QVBoxLayout(self.sec_pores.content)
+        pv.setContentsMargins(6, 8, 6, 4)
+        pform = QFormLayout()
 
         self.min_area = QDoubleSpinBox()
         self.min_area.setRange(0.0, 1e6)
         self.min_area.setDecimals(4)
         self.min_area.setValue(0.02)
-        form.addRow("Min pore area (µm²)", self.min_area)
+        self.min_area.setToolTip("Anything smaller is treated as noise, not a pore.")
+        pform.addRow("Min pore area (µm²)", self.min_area)
 
         self.max_area = QDoubleSpinBox()
         self.max_area.setRange(0.01, 1e9)
         self.max_area.setDecimals(2)
         self.max_area.setValue(12.0)
-        form.addRow("Max pore area (µm²)", self.max_area)
+        self.max_area.setToolTip("Anything larger is rejected; also sizes the detector.")
+        pform.addRow("Max pore area (µm²)", self.max_area)
 
         # Discrimination controls for the two hard cases.
         self.min_depth = QDoubleSpinBox()
@@ -213,7 +230,7 @@ class ParamsPanel(QWidget):
         self.min_depth.setDecimals(0)
         self.min_depth.setValue(14)
         self.min_depth.setToolTip("Higher = reject more shadows (but may drop faint pores)")
-        form.addRow("Pore depth threshold", self.min_depth)
+        pform.addRow("Pore depth threshold", self.min_depth)
 
         self.split_factor = QDoubleSpinBox()
         self.split_factor.setRange(1.0, 10.0)
@@ -221,29 +238,44 @@ class ParamsPanel(QWidget):
         self.split_factor.setSingleStep(0.1)
         self.split_factor.setValue(1.8)
         self.split_factor.setToolTip("Higher = less splitting of pores")
-        form.addRow("Split threshold (× typical)", self.split_factor)
+        pform.addRow("Split threshold (× typical)", self.split_factor)
+        pv.addLayout(pform)
 
         self.exclude_edge = QCheckBox("Exclude edge-touching pores")
         self.exclude_edge.setChecked(True)
+        self.exclude_edge.setToolTip(
+            "Pores cut by the image edge have an unknown true size, so they are "
+            "counted separately and left out of the statistics.")
         self.watershed = QCheckBox("Split touching pores (watershed)")
         self.watershed.setChecked(True)
+        for cb in (self.exclude_edge, self.watershed):
+            pv.addWidget(cb)
+        lay.addWidget(self.sec_pores)
+
+        # --- Image preprocessing --------------------------------------------
+        self.sec_pre = CollapsibleSection("Image preprocessing")
+        prev = QVBoxLayout(self.sec_pre.content)
+        prev.setContentsMargins(6, 8, 6, 4)
         self.subtract_bg = QCheckBox("Subtract uneven background")
         self.subtract_bg.setChecked(True)
         self.clahe = QCheckBox("Local contrast (CLAHE)")
         self.clahe.setChecked(True)
-        lay.addLayout(form)
-        for cb in (self.exclude_edge, self.watershed, self.subtract_bg, self.clahe):
-            lay.addWidget(cb)
+        for cb in (self.subtract_bg, self.clahe):
+            prev.addWidget(cb)
+        lay.addWidget(self.sec_pre)
 
-        # --- Sieve tube–specific conductivity (Mullendore et al. 2010) --------
+        # --- Sieve tube–specific conductivity (Mullendore et al. 2010) -------
         # l and lp cannot be measured face-on; the user supplies them per
         # species/sample from longitudinal sections.
-        self.k_enabled = QCheckBox("Compute sieve tube–specific conductivity (k)")
+        self.sec_k = CollapsibleSection("Sieve tube–specific conductivity (k)")
+        kv = QVBoxLayout(self.sec_k.content)
+        kv.setContentsMargins(6, 8, 6, 4)
+        self.k_enabled = QCheckBox("Compute conductivity (k)")
         self.k_enabled.setToolTip(
             "k after Mullendore et al. (2010), summed over every measured pore.\n"
             "Needs sieve element length and plate thickness from longitudinal views.")
         self.k_enabled.toggled.connect(self._on_k_toggled)
-        lay.addWidget(self.k_enabled)
+        kv.addWidget(self.k_enabled)
 
         kform = QFormLayout()
         self.k_length = QDoubleSpinBox()
@@ -259,7 +291,8 @@ class ParamsPanel(QWidget):
         self.k_thickness.setSuffix(" µm")
         self.k_thickness.setToolTip("lp — sieve plate thickness, from longitudinal sections")
         kform.addRow("Sieve plate thickness (lp)", self.k_thickness)
-        lay.addLayout(kform)
+        kv.addLayout(kform)
+        lay.addWidget(self.sec_k)
         self._on_k_toggled(False)
 
         self.analyze_btn = QPushButton("Analyze")
@@ -273,8 +306,13 @@ class ParamsPanel(QWidget):
         for w in (self.k_length, self.k_thickness):
             w.setEnabled(on)
 
-    def _on_strategy_changed(self, text: str):
-        self.model_combo.setEnabled(text == DetectionStrategyName.MODEL.value)
+    def _current_strategy(self) -> str:
+        return self.strategy.currentData() or DetectionStrategyName.CLASSICAL.value
+
+    def _on_strategy_changed(self, _idx: int = 0):
+        """The model picker only exists as a choice in model mode."""
+        is_model = self._current_strategy() == DetectionStrategyName.MODEL.value
+        self._mode_form.setRowVisible(self._model_row, is_model)
 
     def _on_model_changed(self, _idx: int):
         data = self.model_combo.currentData()
@@ -294,7 +332,7 @@ class ParamsPanel(QWidget):
 
     def params(self) -> AnalysisParams:
         p = AnalysisParams()
-        p.strategy = DetectionStrategyName(self.strategy.currentText())
+        p.strategy = DetectionStrategyName(self._current_strategy())
         p.model_name = self._model_path
         p.pores.min_area_um2 = self.min_area.value()
         p.pores.max_area_um2 = self.max_area.value()
@@ -335,15 +373,30 @@ class ResultsPanel(QWidget):
         tube_area = result.tubes[0].area_um2 if result.tubes else 0.0
         tube_perim = result.tubes[0].perimeter_um if result.tubes else 0.0
         plate_area = result.plates[0].area_um2 if result.plates else 0.0
+        # Conductivity is per plate; sum over plates. Shown only when computed
+        # (it needs sieve element length and plate thickness from the user).
+        ks = [pl.conductivity_k_um2 for pl in result.plates
+              if getattr(pl, "conductivity_k_um2", None) is not None]
+        k_line = ""
+        if ks:
+            cp = getattr(result.params, "conductivity", None)
+            detail = ""
+            if cp is not None:
+                detail = (f"<br>&nbsp;&nbsp;<span style='color:#8A94A6;'>l = "
+                          f"{cp.sieve_element_length_um:g} µm · lp = "
+                          f"{cp.plate_thickness_um:g} µm</span>")
+            k_line = (f"<b>Sieve tube–specific conductivity</b>: "
+                      f"<b>{sum(ks):.3f} µm²</b>{detail}<br>")
         self.summary.setText(
             f"<b>Sieve tube</b> — cross-sectional area: <b>{tube_area:.2f} µm²</b><br>"
             f"&nbsp;&nbsp;perimeter: {tube_perim:.2f} µm<br>"
             f"<b>Sieve plate</b> — cross-sectional area: <b>{plate_area:.2f} µm²</b><br>"
+            f"Porosity (pore area / plate area): <b>{porosity:.3f}</b><br>"
+            f"{k_line}"
             f"<hr><b>{s.count}</b> pores ({s.excluded_count} excluded)<br>"
             f"Mean pore area: {s.mean_area_um2:.3f} µm² · median {s.median_area_um2:.3f} · "
             f"SD {s.sd_area_um2:.3f}<br>"
-            f"Total pore area: {s.total_pore_area_um2:.3f} µm²<br>"
-            f"Porosity (pore area / plate area): <b>{porosity:.3f}</b>")
+            f"Total pore area: {s.total_pore_area_um2:.3f} µm²")
         self.table.setRowCount(len(result.pores))
         for row, p in enumerate(result.pores):
             self.table.setItem(row, 0, QTableWidgetItem(str(p.id)))

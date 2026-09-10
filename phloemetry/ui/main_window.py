@@ -76,6 +76,30 @@ from .welcome import ProjectsView, WelcomeView
 from .worker import AnalysisWorker
 from .widgets import AnnotationQCPanel, CalibrationPanel, ParamsPanel, ResultsPanel
 
+# Dark chrome for the tool rail and action bar, matching the ribbons and the
+# start/Projects pages. The icons are painted in a light stroke, so the bars they
+# sit on have to be dark or the glyphs wash out on a light system palette.
+_CHROME_QSS = """
+QToolBar#ToolRail, QToolBar#ActionBar {
+    background: #171C24; border: 0px; padding: 4px; spacing: 3px;
+}
+QToolBar#ToolRail QToolButton, QToolBar#ActionBar QToolButton {
+    color: #D7DEE8; border: 1px solid transparent; border-radius: 7px; padding: 5px 8px;
+}
+QToolBar#ToolRail QToolButton:hover, QToolBar#ActionBar QToolButton:hover {
+    background: #232B36; border-color: #2A323D;
+}
+QToolBar#ToolRail QToolButton:checked, QToolBar#ActionBar QToolButton:checked {
+    background: #2563EB; border-color: #2563EB; color: #FFFFFF;
+}
+QToolBar#ToolRail QToolButton:disabled, QToolBar#ActionBar QToolButton:disabled {
+    color: #5A626F;
+}
+QToolBar#ToolRail::separator, QToolBar#ActionBar::separator {
+    background: #2A323D; height: 1px; width: 1px; margin: 5px 3px;
+}
+"""
+
 _IMAGE_FILTER = "Micrographs (*.tif *.tiff *.png *.jpg *.jpeg *.bmp)"
 _RESULT_FILTER = "Excel workbook (*.xlsx);;CSV file (*.csv);;PDF report (*.pdf)"
 
@@ -168,6 +192,16 @@ class MainWindow(QMainWindow):
     def show_canvas(self):
         self.stack.setCurrentIndex(self.PAGE_CANVAS)
         self._set_work_ui_visible(True)
+        # The edit ribbon is hidden while off-canvas; bring it back whenever there
+        # is a result to correct, so returning from Projects restores the tools.
+        if self.result is not None:
+            self._show_edit_ribbon()
+
+    def _show_edit_ribbon(self):
+        """Reveal the floating correction tools over the image."""
+        self.ribbon.show()
+        self.ribbon.place_top_right()
+        self.ribbon.raise_()
 
     def show_projects(self):
         self.projects_view.set_active(self.project.root if self.project else None)
@@ -223,6 +257,8 @@ class MainWindow(QMainWindow):
         analyze_scroll = QScrollArea()
         analyze_scroll.setWidgetResizable(True)
         analyze_scroll.setFrameShape(QFrame.NoFrame)
+        # Scroll vertically only: the controls should fit the panel width.
+        analyze_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         analyze_scroll.setWidget(analyze_body)
 
         self.side_tabs = QTabWidget()
@@ -234,6 +270,7 @@ class MainWindow(QMainWindow):
 
         dock = self._side_dock = QDockWidget(self)
         dock.setWidget(self.side_tabs)
+        dock.setMinimumWidth(340)          # enough for the parameter rows
         dock.setAllowedAreas(Qt.RightDockWidgetArea | Qt.LeftDockWidgetArea)
         # No title bar: the tabs label themselves, it cannot be dragged into the
         # way of anything, and the panel reaches the very top of the window.
@@ -290,6 +327,7 @@ class MainWindow(QMainWindow):
         rail = self._tool_rail = QToolBar("Tools", self)
         rail.setObjectName("ToolRail")
         rail.setMovable(False)
+        rail.setStyleSheet(_CHROME_QSS)
         rail.setOrientation(Qt.Vertical)
         rail.setIconSize(QSize(24, 24))
         self.addToolBar(Qt.LeftToolBarArea, rail)
@@ -305,7 +343,7 @@ class MainWindow(QMainWindow):
              ("Segmented line — measure", Tool.MEASURE_POLYLINE, "polyline"),
              ("Angle — measure", Tool.MEASURE_ANGLE, "angle")],
             [("Magnetic lasso", Tool.DRAW_MAGNETIC, "lasso"),
-             ("Paintbrush — freehand region", Tool.DRAW_FREEHAND, "brush"),
+             ("Paintbrush — freehand region", Tool.DRAW_FREEHAND, "freehand"),
              ("Polygon region", Tool.DRAW_POLYGON, "polygon"),
              ("Ellipse region", Tool.DRAW_ELLIPSE, "ellipse")],
             [("Text annotation", Tool.TEXT, "text"),
@@ -327,16 +365,23 @@ class MainWindow(QMainWindow):
         # the central column (not in the QMainWindow top toolbar area) so it spans
         # only the canvas and the side panel can reach the very top of the window.
         top = self._top_bar = QToolBar("Actions", self)
+        top.setObjectName("ActionBar")
         top.setMovable(False)
-        self._act("⌂ Home", top, self.show_welcome)
-        self.act_projects = QAction("▣ Projects", self)
+        top.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        top.setIconSize(QSize(18, 18))
+        top.setStyleSheet(_CHROME_QSS)
+        home = self._act("Home", top, self.show_welcome)
+        home.setIcon(tool_icon("home"))
+        self.act_projects = QAction(tool_icon("projects"), "Projects", self)
         self.act_projects.setToolTip("Browse all projects (Ctrl+P)")
         self.act_projects.setShortcut("Ctrl+P")
         self.act_projects.triggered.connect(self.show_projects)
         top.addAction(self.act_projects)
         top.addSeparator()
-        self.act_undo = self._act("↶ Undo", top, self.undo, "Ctrl+Z")
-        self.act_redo = self._act("↷ Redo", top, self.redo, "Ctrl+Shift+Z")
+        self.act_undo = self._act("Undo", top, self.undo, "Ctrl+Z")
+        self.act_undo.setIcon(tool_icon("undo"))
+        self.act_redo = self._act("Redo", top, self.redo, "Ctrl+Shift+Z")
+        self.act_redo.setIcon(tool_icon("redo"))
         # Also accept Ctrl+Y for redo (common on Windows).
         redo_alt = QAction(self); redo_alt.setShortcut("Ctrl+Y")
         redo_alt.triggered.connect(self.redo); self.addAction(redo_alt)
@@ -529,8 +574,7 @@ class MainWindow(QMainWindow):
             self.cal_panel.show_calibration(self.calibration)
             self.canvas.render_overlays(self.result)
             self.results_panel.set_result(self.result)
-            self.ribbon.show()
-            self.ribbon.place_top_right()
+            self._show_edit_ribbon()
             self.statusBar().showMessage(
                 f"Loaded saved annotation — {self.result.image_stats.count} pore(s). "
                 "Review and correct, then Save to project.")
@@ -602,8 +646,7 @@ class MainWindow(QMainWindow):
         self.canvas.render_overlays(self.result)
         self.results_panel.set_result(self.result)
         # Reveal the floating edit ribbon at the top-right of the image.
-        self.ribbon.show()
-        self.ribbon.place_top_right()
+        self._show_edit_ribbon()
         self._show_tab(self.TAB_RESULTS)      # the numbers are what you want next
         self.statusBar().showMessage(
             f"Analyzed: {self.result.image_stats.count} pores across "
@@ -856,8 +899,7 @@ class MainWindow(QMainWindow):
         self.canvas.render_overlays(self.result)
         self.results_panel.set_result(self.result)
         if self.result is not None and not self.ribbon.isVisible():
-            self.ribbon.show()
-            self.ribbon.place_top_right()
+            self._show_edit_ribbon()
 
     def _wand_add_pore(self, x: float, y: float):
         """Magic-wand: flood-fill the dark hole under the click and add it as a pore."""

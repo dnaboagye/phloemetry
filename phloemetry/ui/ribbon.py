@@ -99,16 +99,19 @@ class NavRibbon(QFrame):
         lay.setContentsMargins(8, 6, 8, 6)
         lay.setSpacing(6)
 
-        self.btn_prev = QPushButton("◀ Previous")
+        from .icons import tool_icon
+        self.btn_prev = QPushButton(tool_icon("prev"), " Previous")
         self.btn_prev.clicked.connect(self.prev_requested)
-        self.btn_next = QPushButton("Next ▶")
+        self.btn_next = QPushButton(tool_icon("next"), " Next")
         self.btn_next.clicked.connect(self.next_requested)
-        self.btn_save = QPushButton("Save")
+        self.btn_save = QPushButton(tool_icon("save", "#FFFFFF"), " Save")
         self.btn_save.setObjectName("Primary")
         self.btn_save.clicked.connect(self.save_requested)
-        self.btn_save_next = QPushButton("Save and next ▶")
+        self.btn_save_next = QPushButton(tool_icon("next", "#FFFFFF"), " Save and next")
         self.btn_save_next.setObjectName("Primary")
         self.btn_save_next.clicked.connect(self.save_next_requested)
+        for b in (self.btn_prev, self.btn_next, self.btn_save, self.btn_save_next):
+            b.setIconSize(QSize(16, 16))
         for b in (self.btn_prev, self.btn_next, self.btn_save, self.btn_save_next):
             lay.addWidget(b)
         self.set_project_mode(False)

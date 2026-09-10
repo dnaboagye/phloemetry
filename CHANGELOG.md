@@ -10,6 +10,16 @@
   with analyzed / reviewed / pore counts and a review-progress bar; the active
   project is badged. Backed by a new `Project.summary()` that reads the SQLite
   index, so tiles stay fast without parsing large result JSONs.
+- **Refreshed icon set.** Glyphs are painted at 3x and downscaled, so they stay
+  sharp on Retina instead of the soft 1x bitmaps a fixed-size pixmap produced.
+  One 26px grid, consistent stroke weight, solid fills reserved for the element
+  carrying the meaning. Undo/redo are now mirrored circular arrows, the magic
+  wand and paintbrush have separate glyphs (they previously shared one), and the
+  buttons that used bare unicode characters — Home, Projects, Undo, Redo, Save,
+  Previous/Next and the start-screen cards — use the same family.
+- **Dark tool rail and action bar**, matching the ribbons and start/Projects
+  pages. The icons are painted in a light stroke, so on the system light palette
+  they were washing out; the active tool now highlights instead.
 - **One side panel with three tabs** — *Analyze*, *Results*, *Annotations* —
   replacing three separate docks that collided. It has no title bar, cannot be
   dragged out of place, and spans the full height of the window. *Analyze* holds
@@ -35,6 +45,9 @@
   number (e.g. `pores.max_area_um2`), which failed validation and rejected the
   whole project. Such nulls now fall back to the current default. A single
   unreadable sidecar no longer aborts loading either.
+- **The floating correction ribbon did not come back.** Visiting Projects hid it,
+  and returning to the image left it hidden, so the correction tools were gone
+  until the image was re-analysed. It now reappears whenever there is a result.
 - **Reviewing a large project was slow.** The Annotations list re-parsed every
   annotation JSON — each holding every pore polygon — on every refresh, i.e.
   after each save. It now reads the project index (`Project.qc_items()`), with a

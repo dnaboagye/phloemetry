@@ -71,8 +71,9 @@ def _action_card(title: str, subtitle: str, glyph: str) -> _ClickableCard:
     lay.setContentsMargins(16, 14, 16, 14)
     lay.setSpacing(14)
 
-    icon = QLabel(glyph)
-    icon.setStyleSheet(f"font-size:26px;color:{ACCENT};")
+    from .icons import icon_pixmap
+    icon = QLabel()
+    icon.setPixmap(icon_pixmap(glyph, 26, ACCENT))
     icon.setFixedWidth(38)
     icon.setAlignment(Qt.AlignCenter)
     lay.addWidget(icon)
@@ -243,13 +244,13 @@ class WelcomeView(QWidget):
         grid.setSpacing(12)
         specs = [
             ("Start a new project", "Group a folder of micrographs to analyze, review and "
-             "export together.", "✦", self.new_project),
+             "export together.", "sparkle", self.new_project),
             ("Open an existing project", "Pick up where you left off and continue reviewing.",
-             "▣", self.open_project),
+             "folder", self.open_project),
             ("Analyze a single image", "Open one micrograph for a quick look or a careful "
-             "one-off measurement.", "◉", self.open_image),
+             "one-off measurement.", "image", self.open_image),
             ("Analyze a folder into a project", "Batch-analyze every image, then review the "
-             "results one by one.", "⇉", self.analyze_folder),
+             "results one by one.", "batch", self.analyze_folder),
         ]
         for i, (title, sub, glyph, sig) in enumerate(specs):
             card = _action_card(title, sub, glyph)
