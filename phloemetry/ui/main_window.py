@@ -176,11 +176,11 @@ class MainWindow(QMainWindow):
         w.open_project.connect(self.open_project)
         w.open_image.connect(self.open_image)
         w.analyze_folder.connect(self.annotate_into_project)
-        w.project_chosen.connect(self._open_project_path)
+        w.project_action.connect(self._project_action)
         w.show_all_projects.connect(self.show_projects)
         p.new_project.connect(self.start_project)
         p.open_project.connect(self.open_project)
-        p.project_chosen.connect(self._open_project_path)
+        p.project_action.connect(self._project_action)
         p.back.connect(self._leave_projects)
 
     def show_welcome(self):
@@ -1043,19 +1043,44 @@ class MainWindow(QMainWindow):
             f"Project '{name.strip()}' is ready at:\n{root}\n\n"
             "Next: Projects → Analyze folder into project… to bulk-analyze a folder.")
 
-    def _open_project_path(self, path: str):
-        """Open a project chosen from a tile, then ask how to enter it.
-
-        Attaching the project alone used to leave the user on the Projects page
-        with nothing loaded and no obvious next step, so offer the ways in.
-        """
+    def _open_project_path(self, path: str) -> Project | None:
+        """Attach a project by path (no navigation of its own)."""
         try:
             project = Project.open(path)
         except Exception as e:
             QMessageBox.critical(self, "Project error", str(e))
-            return
+            return None
         self._activate_project(project)
-        self._offer_project_entry(project)
+        return project
+
+    def _project_action(self, action: str, path: str):
+        """Handle a button pressed inside a project tile."""
+        if action == "reveal":
+            self._reveal(path)
+            return
+        if action == "remove":
+            try:
+                self._forget_project(Project(path))
+            except Exception as e:                       # noqa: BLE001
+                QMessageBox.critical(self, "Project error", str(e))
+            return
+
+        project = self._open_project_path(path)
+        if project is None:
+            return
+        if action == "continue":
+            target = self._resume_path()
+        else:                                            # "first"
+            paths = self._nav_paths()
+            target = paths[0] if paths else None
+        if target:
+            self._qc_open(target)
+        else:
+            self._show_tab(self.TAB_ANALYZE)
+            QMessageBox.information(
+                self, Path(path).name,
+                "This project has no analyzed images yet.\n\n"
+                "Use “Analyze a folder into a project…” to fill it.")
 
     def _resume_path(self) -> str | None:
         """Where "Continue" should land: last image open, else first unreviewed."""
@@ -1069,51 +1094,6 @@ class MainWindow(QMainWindow):
                 return item["path"]
         paths = self._nav_paths()
         return paths[0] if paths else None
-
-    def _offer_project_entry(self, project: Project):
-        """Ask what to do with the project just chosen."""
-        items = project.qc_items()
-        n = len(items)
-        reviewed = sum(1 for i in items if i["reviewed"])
-        resume = self._resume_path()
-
-        box = QMessageBox(self)
-        box.setWindowTitle(Path(project.root).name)
-        if n:
-            box.setText(f"<b>{Path(project.root).name}</b><br>"
-                        f"{n} analyzed image(s) · {reviewed} reviewed")
-            detail = (f"Continue picks up at {Path(resume).name}."
-                      if resume else "Nothing left to review.")
-            box.setInformativeText(detail)
-        else:
-            box.setText(f"<b>{Path(project.root).name}</b><br>No analyzed images yet.")
-            box.setInformativeText(
-                "Analyze a folder into this project to start, or just open it.")
-
-        btn_continue = box.addButton("Continue", QMessageBox.AcceptRole) if resume else None
-        btn_restart = box.addButton("Start from first image",
-                                    QMessageBox.ActionRole) if n else None
-        btn_folder = box.addButton("Analyze a folder…", QMessageBox.ActionRole)
-        btn_reveal = box.addButton("Reveal in Finder", QMessageBox.ActionRole)
-        btn_forget = box.addButton("Remove from list", QMessageBox.DestructiveRole)
-        box.addButton("Close", QMessageBox.RejectRole)
-        if btn_continue is not None:
-            box.setDefaultButton(btn_continue)
-        box.exec()
-        clicked = box.clickedButton()
-
-        if btn_continue is not None and clicked is btn_continue:
-            self._qc_open(resume)
-        elif btn_restart is not None and clicked is btn_restart:
-            paths = self._nav_paths()
-            if paths:
-                self._qc_open(paths[0])
-        elif clicked is btn_folder:
-            self.annotate_into_project()
-        elif clicked is btn_reveal:
-            self._reveal(project.root)
-        elif clicked is btn_forget:
-            self._forget_project(project)
 
     @staticmethod
     def _reveal(path):
@@ -1162,7 +1142,6 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Project error", str(e))
             return
         self._activate_project(proj)
-        self._offer_project_entry(proj)
 
     def save_to_project(self):
         if self.result is None or self.loaded is None:

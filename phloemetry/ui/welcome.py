@@ -49,6 +49,22 @@ _CARD_QSS = (
 )
 
 
+def _pill_qss(primary: bool = False, danger: bool = False) -> str:
+    """Small pill button, shaped like the "open" badge so the tile reads as one."""
+    if primary:
+        bg, fg, border = ACCENT, "#FFFFFF", ACCENT
+    elif danger:
+        bg, fg, border = "transparent", "#C98A8A", "#4A3A3D"
+    else:
+        bg, fg, border = "transparent", TEXT, LINE
+    hover = ACCENT if not danger else "#C05A5A"
+    return (
+        f"QPushButton{{background:{bg};color:{fg};border:1px solid {border};"
+        "border-radius:8px;padding:1px 10px;font-size:10.5px;font-weight:600;}"
+        f"QPushButton:hover{{border-color:{hover};color:"
+        f"{'#FFFFFF' if primary else hover};}}")
+
+
 class _ClickableCard(QFrame):
     """A card that behaves like a button (whole surface is the hit target)."""
 
@@ -94,9 +110,14 @@ def _action_card(title: str, subtitle: str, glyph: str) -> _ClickableCard:
 class ProjectTile(_ClickableCard):
     """One project: name, location, and progress counts."""
 
+    #: Which in-tile action was pressed: continue / first / reveal / remove.
+    action = Signal(str)
+
     def __init__(self, info: dict, active: bool = False, parent=None):
         super().__init__(parent)
         self.info = info
+        self._active = active
+        self._selected = False
         if active:
             self.setStyleSheet(
                 _CARD_QSS + f"QFrame#Card{{border:2px solid {ACCENT};}}")
@@ -147,6 +168,42 @@ class ProjectTile(_ClickableCard):
         foot.setStyleSheet(f"color:{MUTED};font-size:10.5px;")
         lay.addWidget(foot)
 
+        # Actions live inside the tile, revealed when it is selected, rather than
+        # in a dialog over the page.
+        self.actions_row = QWidget()
+        self.actions_row.setStyleSheet("background:transparent;")
+        ar = QHBoxLayout(self.actions_row)
+        ar.setContentsMargins(0, 6, 0, 0)
+        ar.setSpacing(6)
+        specs = [("Continue", "continue", True), ("First image", "first", False),
+                 ("Reveal", "reveal", False), ("Remove", "remove", False)]
+        resume = info.get("last_image")
+        for label, key, primary in specs:
+            b = QPushButton(label)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setFixedHeight(22)
+            b.setStyleSheet(_pill_qss(primary, danger=(key == "remove")))
+            if key == "continue" and resume:
+                b.setToolTip(f"Resume at {Path(resume).name}")
+            elif key == "remove":
+                b.setToolTip("Take this project off the list. Nothing on disk is deleted.")
+            b.clicked.connect(lambda _=False, k=key: self.action.emit(k))
+            ar.addWidget(b)
+        ar.addStretch(1)
+        self.actions_row.setVisible(False)
+        lay.addWidget(self.actions_row)
+
+    def set_selected(self, on: bool):
+        """Selecting a tile reveals its actions and outlines it."""
+        self._selected = on
+        base = _CARD_QSS
+        if on:
+            base += f"QFrame#Card{{border:2px solid {ACCENT};background:{CARD_HOVER};}}"
+        elif self._active:
+            base += f"QFrame#Card{{border:2px solid {ACCENT};}}"
+        self.setStyleSheet(base)
+        self.actions_row.setVisible(on)
+
 
 def _project_infos(limit: int | None = None) -> list[dict]:
     """Registry entries enriched with per-project counts (index reads only)."""
@@ -162,18 +219,35 @@ def _project_infos(limit: int | None = None) -> list[dict]:
         except Exception:
             pass
         info["path"] = e["path"]
+        info["last_image"] = e.get("last_image")     # for the Continue tooltip
         out.append(info)
     return out
 
 
-class WelcomeView(QWidget):
+class _TileHost:
+    """Shared single-selection behaviour for a group of project tiles."""
+
+    def _reset_tiles(self):
+        self._tiles: list[ProjectTile] = []
+
+    def _wire_tile(self, tile: "ProjectTile", emit_action):
+        self._tiles.append(tile)
+        tile.clicked.connect(lambda t=tile: self._select_tile(t))
+        tile.action.connect(lambda key, t=tile: emit_action(key, t.info["path"]))
+
+    def _select_tile(self, tile: "ProjectTile"):
+        for t in self._tiles:
+            t.set_selected(t is tile and not t._selected)
+
+
+class WelcomeView(QWidget, _TileHost):
     """Launch screen: the ways into the app, plus recent projects."""
 
     new_project = Signal()
     open_project = Signal()
     open_image = Signal()
     analyze_folder = Signal()
-    project_chosen = Signal(str)
+    project_action = Signal(str, str)      # (action, project path)
     show_all_projects = Signal()
 
     def __init__(self, parent=None):
@@ -204,6 +278,7 @@ class WelcomeView(QWidget):
 
         # Dynamic area is one swappable container widget, so a rebuild can never
         # leave an orphaned tile painting over the page.
+        self._reset_tiles()
         self._recent_box: QWidget | None = None
         self._recent_slot = QVBoxLayout()
         self._recent_slot.setContentsMargins(0, 0, 0, 0)
@@ -291,9 +366,10 @@ class WelcomeView(QWidget):
         else:
             grid = QGridLayout()
             grid.setSpacing(12)
+            self._reset_tiles()
             for i, info in enumerate(infos):
                 tile = ProjectTile(info)
-                tile.clicked.connect(lambda p=info["path"]: self.project_chosen.emit(p))
+                self._wire_tile(tile, self.project_action.emit)
                 grid.addWidget(tile, i // 2, i % 2)
             grid.setColumnStretch(0, 1)
             grid.setColumnStretch(1, 1)
@@ -317,12 +393,12 @@ def _swap_into(slot: QVBoxLayout, old: QWidget | None, new: QWidget) -> None:
     slot.addWidget(new)
 
 
-class ProjectsView(QWidget):
+class ProjectsView(QWidget, _TileHost):
     """Every known project as a tile, with progress and quick actions."""
 
     new_project = Signal()
     open_project = Signal()
-    project_chosen = Signal(str)
+    project_action = Signal(str, str)      # (action, project path)
     back = Signal()
 
     COLUMNS = 3
@@ -333,6 +409,7 @@ class ProjectsView(QWidget):
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setStyleSheet(f"QWidget#ProjectsView{{background:{BG};}}")
         self._active_path: str | None = None
+        self._reset_tiles()
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -394,11 +471,12 @@ class ProjectsView(QWidget):
         else:
             grid = QGridLayout()
             grid.setSpacing(12)
+            self._reset_tiles()
             for i, info in enumerate(infos):
                 active = (self._active_path is not None
                           and str(Path(info["path"]).resolve()) == self._active_path)
                 tile = ProjectTile(info, active=active)
-                tile.clicked.connect(lambda p=info["path"]: self.project_chosen.emit(p))
+                self._wire_tile(tile, self.project_action.emit)
                 grid.addWidget(tile, i // self.COLUMNS, i % self.COLUMNS)
             for c in range(self.COLUMNS):
                 grid.setColumnStretch(c, 1)
