@@ -175,6 +175,9 @@ class ParamsPanel(QWidget):
         lay.setSpacing(8)
 
         # --- Analysis mode (+ the model picker, shown only in model mode) ----
+        self.sec_mode = CollapsibleSection("Analysis mode")
+        mv = QVBoxLayout(self.sec_mode.content)
+        mv.setContentsMargins(6, 8, 6, 4)
         self._mode_form = QFormLayout()
         self.strategy = QComboBox()
         # Display friendly labels; carry the schema value as item data.
@@ -184,7 +187,7 @@ class ParamsPanel(QWidget):
             "Classical: explicit image processing, no training needed.\n"
             "Model: a trained network — pick which one below.")
         self.strategy.currentIndexChanged.connect(self._on_strategy_changed)
-        self._mode_form.addRow("Analysis mode", self.strategy)
+        self._mode_form.addRow("Mode", self.strategy)
 
         # Model selector: built-in (bundled) models + a "Browse…" entry.
         from ..paths import bundled_models
@@ -201,7 +204,9 @@ class ParamsPanel(QWidget):
         # Select the first built-in model by default, if any.
         if self._bundled:
             self._model_path = next(iter(self._bundled.values()))
-        lay.addLayout(self._mode_form)
+        mv.addLayout(self._mode_form)
+        lay.addWidget(self.sec_mode)
+        self.sec_mode.set_open(True)         # the mode is worth seeing at a glance
         self._on_strategy_changed()          # hide the Model row until it applies
 
         # --- Pore selection conditions --------------------------------------
@@ -357,8 +362,15 @@ class ResultsPanel(QWidget):
         lay.addWidget(self.summary)
 
         self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["Pore", "Area µm²", "EqDiam µm", "Excl."])
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        # Two-line headers so nothing is clipped in the narrow side panel. Each
+        # label is short enough to hold one line per row: word-wrap on top of the
+        # explicit break would split them again and overflow the header.
+        self.table.setHorizontalHeaderLabels(
+            ["Pore", "Area\n(µm²)", "Eq. diam.\n(µm)", "Excluded"])
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.Stretch)
+        header.setDefaultAlignment(Qt.AlignCenter | Qt.TextWordWrap)
+        header.setMinimumHeight(42)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         lay.addWidget(self.table)
 
@@ -396,6 +408,8 @@ class ResultsPanel(QWidget):
             f"<hr><b>{s.count}</b> pores ({s.excluded_count} excluded)<br>"
             f"Mean pore area: {s.mean_area_um2:.3f} µm² · median {s.median_area_um2:.3f} · "
             f"SD {s.sd_area_um2:.3f}<br>"
+            f"Min pore area: {s.min_area_um2:.3f} µm² · "
+            f"max {s.max_area_um2:.3f} µm²<br>"
             f"Total pore area: {s.total_pore_area_um2:.3f} µm²")
         self.table.setRowCount(len(result.pores))
         for row, p in enumerate(result.pores):
