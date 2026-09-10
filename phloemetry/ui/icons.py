@@ -18,7 +18,16 @@ Design rules, applied to every glyph:
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPen, QPixmap, QPolygonF
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QFontMetricsF,
+    QIcon,
+    QPainter,
+    QPen,
+    QPixmap,
+    QPolygonF,
+)
 
 _S = 26          # logical icon grid (px)
 _SCALE = 3       # supersampling factor; Qt downscales smoothly for display
@@ -220,31 +229,44 @@ def _arrow(p):
 # --------------------------------------------------------------------------- #
 # Region adjust (labelled: these two are easy to confuse with the draw tools)
 # --------------------------------------------------------------------------- #
-def _labelled_region(p, top: str, bottom: str, shape: str):
-    old = _tint(p, 65)
-    if shape == "polygon":
-        p.drawPolygon(QPolygonF([QPointF(x, y) for x, y in
-                                 [(12.8, 3.4), (21.6, 9.6), (18.4, 21.6),
-                                  (7.0, 21.6), (4.0, 9.6)]]))
-    else:
-        p.drawEllipse(QRectF(3.0, 6.0, 20, 14))
-    p.setPen(old)
+def _fitting_size(p, words, width: float, start_px: float = 9.0,
+                  min_px: float = 5.0) -> int:
+    """Largest bold size at which every word fits ``width``.
+
+    One size for the whole label: sizing each line independently makes a two-line
+    caption read as two unrelated labels. The words here ("Adjust", "Plate") are
+    wider than the 26px icon grid at a comfortable size, and a clipped word is
+    worse than a slightly smaller one.
+    """
     f = p.font()
     f.setBold(True)
-    f.setPixelSize(9)
+    size = start_px
+    while size > min_px:
+        f.setPixelSize(int(round(size)))
+        fm = QFontMetricsF(f)
+        if all(fm.horizontalAdvance(w) <= width for w in words):
+            break
+        size -= 0.5
+    return int(round(size))
+
+
+def _labelled_region(p, top: str, bottom: str):
+    """A plain two-line caption — no backing shape, just the words."""
+    inner = _S - 1.5
+    f = p.font()
+    f.setBold(True)
+    f.setPixelSize(_fitting_size(p, (top, bottom), inner))
     p.setFont(f)
-    p.drawText(QRectF(0, 3.0, _S, 10), Qt.AlignCenter, top)
-    f.setPixelSize(8)
-    p.setFont(f)
-    p.drawText(QRectF(0, 12.5, _S, 10), Qt.AlignCenter, bottom)
+    p.drawText(QRectF(0.75, 3.6, inner, 10), Qt.AlignCenter, top)
+    p.drawText(QRectF(0.75, 13.0, inner, 10), Qt.AlignCenter, bottom)
 
 
 def _tube_adj(p):
-    _labelled_region(p, "Tube", "Adj", "polygon")
+    _labelled_region(p, "Adjust", "Tube")
 
 
 def _plate_adj(p):
-    _labelled_region(p, "Plate", "Adj", "ellipse")
+    _labelled_region(p, "Adjust", "Plate")
 
 
 # --------------------------------------------------------------------------- #

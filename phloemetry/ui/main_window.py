@@ -1068,11 +1068,10 @@ class MainWindow(QMainWindow):
         project = self._open_project_path(path)
         if project is None:
             return
-        if action == "continue":
-            target = self._resume_path()
-        else:                                            # "first"
-            paths = self._nav_paths()
-            target = paths[0] if paths else None
+        if action == "restart":
+            self._restart_project(project)
+            return
+        target = self._resume_path()                     # "continue"
         if target:
             self._qc_open(target)
         else:
@@ -1081,6 +1080,110 @@ class MainWindow(QMainWindow):
                 self, Path(path).name,
                 "This project has no analyzed images yet.\n\n"
                 "Use “Analyze a folder into a project…” to fill it.")
+
+    def _restart_project(self, project: Project):
+        """Re-analyse every image in a project, discarding saved corrections.
+
+        Destructive: the saved annotations *are* the reviewed ground truth, so
+        this confirms first and copies the current annotations aside beforehand,
+        which makes an accidental restart recoverable.
+        """
+        if self._worker is not None and self._worker.isRunning():
+            return
+        items = [i for i in project.qc_items() if not i["missing"]]
+        name = Path(project.root).name
+        if not items:
+            QMessageBox.information(
+                self, name, "This project has no analyzed images to re-analyse.")
+            return
+        n = len(items)
+        reviewed = sum(1 for i in items if i["reviewed"])
+
+        warn = (f"Re-analyse all {n} image(s) in “{name}” with the current settings?"
+                "<br><br>Every saved annotation is replaced.")
+        if reviewed:
+            warn += (f" <b>{reviewed} reviewed image(s) would lose their manual "
+                     "corrections</b> — the tube, plate and pore edits you made, "
+                     "which are also your training ground truth.")
+        warn += ("<br><br>A copy of the current annotations is saved alongside the "
+                 "project first, so this can be undone by hand.")
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Restart analysis")
+        box.setText(warn)
+        go = box.addButton(f"Re-analyse {n} image(s)", QMessageBox.DestructiveRole)
+        box.addButton("Cancel", QMessageBox.RejectRole)
+        box.setDefaultButton(box.buttons()[-1])          # default to Cancel
+        box.exec()
+        if box.clickedButton() is not go:
+            return
+
+        backup = self._backup_annotations(project)
+        params = self.params_panel.params()
+        override = self.calibration if (self.calibration and
+                   self.calibration.source in (CalibrationSource.MANUAL_ENTRY,
+                                               CalibrationSource.MANUAL_SCALEBAR)) else None
+        files = [Path(i["path"]) for i in items]
+        n_files = len(files)
+
+        def job(emit):
+            done, failures = 0, []
+            for idx, f in enumerate(files):
+                emit(int(idx * 100 / n_files), f"Re-analysing ({idx + 1}/{n_files})")
+                try:
+                    r = analyze_file(f, calibration=override, params=params)
+                    img = load_image(f)
+                    project.save_calibration(img.sha1, str(f), img.width, img.height,
+                                             r.calibration)
+                    project.save_result(r)               # reviewed resets to False
+                    done += 1
+                except Exception as e:                   # noqa: BLE001
+                    failures.append(f"{f.name}: {e}")
+                emit(int((idx + 1) * 100 / n_files), f"Re-analysing ({idx + 1}/{n_files})")
+            return {"n": done, "n_files": n_files, "failures": failures,
+                    "backup": str(backup) if backup else None}
+
+        self._set_analyze_enabled(False)
+        self.progress_ribbon.start(self._strategy_label(params))
+        worker = AnalysisWorker(job, self)
+        self._worker = worker
+        worker.progress.connect(self.progress_ribbon.set_progress)
+        worker.finished_ok.connect(self._on_restart_done)
+        worker.failed.connect(self._on_analysis_failed)
+        worker.finished.connect(self._on_analysis_cleanup)
+        worker.start()
+
+    @staticmethod
+    def _backup_annotations(project: Project):
+        """Copy the annotations folder aside before a destructive re-analysis."""
+        import datetime as _dt
+        import shutil
+        src = Path(project.root) / "annotations"
+        if not src.exists():
+            return None
+        stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        dst = Path(project.root) / f"annotations_backup_{stamp}"
+        try:
+            shutil.copytree(src, dst)
+            return dst
+        except Exception:                                # noqa: BLE001
+            return None
+
+    def _on_restart_done(self, res: dict):
+        self._refresh_qc()
+        # Whatever is on screen is now stale: reload it so the fresh analysis shows.
+        if self.loaded is not None and Path(self.loaded.path).exists():
+            self._load_path(self.loaded.path)
+        else:
+            self.result = None
+            self.results_panel.set_result(None)
+        self._show_tab(self.TAB_QC)
+        msg = f"Re-analysed {res['n']}/{res['n_files']} image(s). All are now unreviewed."
+        if res.get("backup"):
+            msg += f"\n\nPrevious annotations were copied to:\n{res['backup']}"
+        if res["failures"]:
+            msg += "\n\nFailed:\n" + "\n".join(res["failures"][:10])
+        QMessageBox.information(self, "Restart complete", msg)
 
     def _resume_path(self) -> str | None:
         """Where "Continue" should land: last image open, else first unreviewed."""

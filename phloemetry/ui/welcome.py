@@ -175,18 +175,33 @@ class ProjectTile(_ClickableCard):
         ar = QHBoxLayout(self.actions_row)
         ar.setContentsMargins(0, 6, 0, 0)
         ar.setSpacing(6)
-        specs = [("Continue", "continue", True), ("First image", "first", False),
-                 ("Reveal", "reveal", False), ("Remove", "remove", False)]
+        specs = [("Continue", "continue", True), ("Restart", "restart", False),
+                 ("Show in folder", "reveal", False), ("Remove", "remove", False)]
         resume = info.get("last_image")
+        tips = {
+            "restart": "Re-analyse every image with the current settings. This "
+                       "replaces the saved annotations and discards manual "
+                       "corrections — you are asked to confirm first.",
+            "reveal": "Open this project's folder in the file manager.",
+            "remove": "Take this project off the list. Nothing on disk is deleted.",
+        }
+        self.btn_continue: QPushButton | None = None
         for label, key, primary in specs:
             b = QPushButton(label)
             b.setCursor(Qt.PointingHandCursor)
             b.setFixedHeight(22)
             b.setStyleSheet(_pill_qss(primary, danger=(key == "remove")))
-            if key == "continue" and resume:
-                b.setToolTip(f"Resume at {Path(resume).name}")
-            elif key == "remove":
-                b.setToolTip("Take this project off the list. Nothing on disk is deleted.")
+            if key == "continue":
+                b.setToolTip(f"Resume at {Path(resume).name}" if resume
+                             else "Open this project at the first image to review.")
+                # Continue is the default action: it takes focus when the tile is
+                # selected, so Return runs it, and it is what a double-click does.
+                b.setDefault(True)
+                b.setAutoDefault(True)
+                self.btn_continue = b
+            else:
+                b.setToolTip(tips[key])
+                b.setAutoDefault(False)
             b.clicked.connect(lambda _=False, k=key: self.action.emit(k))
             ar.addWidget(b)
         ar.addStretch(1)
@@ -203,6 +218,13 @@ class ProjectTile(_ClickableCard):
             base += f"QFrame#Card{{border:2px solid {ACCENT};}}"
         self.setStyleSheet(base)
         self.actions_row.setVisible(on)
+        if on and self.btn_continue is not None:
+            self.btn_continue.setFocus(Qt.OtherFocusReason)   # Return → Continue
+
+    def mouseDoubleClickEvent(self, event):
+        """Double-clicking a tile runs the default action."""
+        if event.button() == Qt.LeftButton:
+            self.action.emit("continue")
 
 
 def _project_infos(limit: int | None = None) -> list[dict]:
