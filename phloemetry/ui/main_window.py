@@ -633,7 +633,8 @@ class MainWindow(QMainWindow):
 
         loaded, cal, params = self.loaded, self.calibration, self.params_panel.params()
         self._set_analyze_enabled(False)
-        self.progress_ribbon.start(self._strategy_label(params))
+        self.progress_ribbon.start(
+            f"Analyzing {Path(loaded.path).name} · {self._strategy_label(params)}")
 
         def job(emit):
             return analyze_array(loaded, cal, params, progress=emit)
@@ -1144,7 +1145,11 @@ class MainWindow(QMainWindow):
                     "backup": str(backup) if backup else None}
 
         self._set_analyze_enabled(False)
-        self.progress_ribbon.start(self._strategy_label(params))
+        # Move to the working window straight away: the progress ribbon lives over
+        # the canvas, so on the Projects page a restart would run out of sight.
+        self.show_canvas()
+        self.progress_ribbon.start(
+            f"Re-analysing {n_files} image(s) — {name} · {self._strategy_label(params)}")
         worker = AnalysisWorker(job, self)
         self._worker = worker
         worker.progress.connect(self.progress_ribbon.set_progress)
@@ -1171,9 +1176,12 @@ class MainWindow(QMainWindow):
 
     def _on_restart_done(self, res: dict):
         self._refresh_qc()
-        # Whatever is on screen is now stale: reload it so the fresh analysis shows.
-        if self.loaded is not None and Path(self.loaded.path).exists():
-            self._load_path(self.loaded.path)
+        # Land on this project's first image, whatever was on screen before. After
+        # a restart the canvas would otherwise still hold an image from wherever
+        # the user had been, which is not what they just re-analysed.
+        paths = self._nav_paths()
+        if paths:
+            self._qc_open(paths[0])
         else:
             self.result = None
             self.results_panel.set_result(None)
@@ -1339,7 +1347,9 @@ class MainWindow(QMainWindow):
             return {"results": results, "failures": failures, "out": out, "n": n}
 
         self._set_analyze_enabled(False)
-        self.progress_ribbon.start(self._strategy_label(params))
+        self.progress_ribbon.start(
+            f"Analyzing {n} image(s) from {Path(folder).name} · "
+            f"{self._strategy_label(params)}")
         worker = AnalysisWorker(job, self)
         self._worker = worker
         worker.progress.connect(self.progress_ribbon.set_progress)
@@ -1459,7 +1469,9 @@ class MainWindow(QMainWindow):
             return {"n": n, "n_files": n_files, "failures": failures}
 
         self._set_analyze_enabled(False)
-        self.progress_ribbon.start(self._strategy_label(params))
+        self.progress_ribbon.start(
+            f"Analyzing {n_files} image(s) into {Path(project.root).name} · "
+            f"{self._strategy_label(params)}")
         worker = AnalysisWorker(job, self)
         self._worker = worker
         worker.progress.connect(self.progress_ribbon.set_progress)

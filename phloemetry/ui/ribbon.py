@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QToolButton,
+    QVBoxLayout,
 )
 
 
@@ -130,13 +131,15 @@ class NavRibbon(QFrame):
 
 
 class ProgressRibbon(QFrame):
-    """Fixed bottom-centre ribbon shown while an analysis runs.
+    """Panel shown while an analysis runs, laid out like a file-transfer dialog.
 
-    Displays which strategy is running (``"Classic Analysis"`` or
-    ``"Model <name> is analyzing"``), the current phase, and a connected 0–100%
+    A description of the job sits on top ("Re-analysing 8 images — Trial 1"),
+    then the completion figure with the current phase beside it, then a full-width
     bar. Hidden when idle; :meth:`start` shows it, :meth:`set_progress` advances
     it, :meth:`stop` hides it.
     """
+
+    WIDTH = 430
 
     def __init__(self, parent):
         super().__init__(parent)
@@ -144,39 +147,70 @@ class ProgressRibbon(QFrame):
         self.setStyleSheet(
             "#ProgressRibbon{background:#171C24;border:1px solid #2A323D;border-radius:10px;}"
             "QLabel{color:#E4E9F0;}"
-            "QLabel#Strategy{color:#8AB4F8;font-weight:600;}"
-            "QLabel#Phase{color:#8A94A6;}"
-            "QProgressBar{background:#0E1218;border:1px solid #2A323D;border-radius:6px;"
-            "height:14px;text-align:center;color:#E4E9F0;}"
-            "QProgressBar::chunk{background:#2563EB;border-radius:5px;}")
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(14, 8, 14, 8)
-        lay.setSpacing(10)
+            # Same palette as the rest of the app: page ground behind the bar,
+            # panel line for the border, accent blue for the fill.
+            "QLabel#Task{font-size:13px;}"
+            "QLabel#Pct{font-size:15px;font-weight:600;color:#8AB4F8;}"
+            "QLabel#Phase{color:#8A94A6;font-size:11.5px;}"
+            "QProgressBar{background:#0E1218;border:1px solid #2A323D;border-radius:4px;"
+            "height:16px;text-align:center;color:transparent;}"
+            "QProgressBar::chunk{background:#2563EB;border-radius:3px;}")
+        self.setFixedWidth(self.WIDTH)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 12, 16, 13)
+        lay.setSpacing(6)
 
-        self._strategy = QLabel("Analyzing")
-        self._strategy.setObjectName("Strategy")
+        # Line 1: what is being done.
+        self._task = QLabel("Analyzing")
+        self._task.setObjectName("Task")
+        self._task.setWordWrap(True)
+        lay.addWidget(self._task)
+
+        # Line 2: "N% complete" on the left, the current phase on the right.
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        self._pct = QLabel("0% complete")
+        self._pct.setObjectName("Pct")
         self._phase = QLabel("")
         self._phase.setObjectName("Phase")
+        row.addWidget(self._pct, 0)
+        row.addStretch(1)
+        row.addWidget(self._phase, 0, Qt.AlignRight | Qt.AlignVCenter)
+        lay.addLayout(row)
+
+        # Line 3: the bar itself, full width.
         self._bar = QProgressBar()
         self._bar.setRange(0, 100)
         self._bar.setValue(0)
-        self._bar.setFixedWidth(240)
-        lay.addWidget(self._strategy)
-        lay.addWidget(self._phase)
         lay.addWidget(self._bar)
         self.hide()
 
-    def start(self, strategy_text: str):
-        self._strategy.setText(strategy_text)
+    def start(self, task_text: str):
+        self._task.setText(task_text)
         self._phase.setText("")
+        self._pct.setText("0% complete")
         self._bar.setValue(0)
-        self.adjustSize()
+        self._fit_height()
         self.place_bottom_center()
         self.show()
         self.raise_()
 
+    def _fit_height(self):
+        """Grow to fit a description that wrapped to more than one line.
+
+        The width is fixed, so ``adjustSize`` alone leaves the panel at its
+        pre-wrap height and the first line paints outside the rounded background.
+        Activating the layout first makes the wrapped height available.
+        """
+        lay = self.layout()
+        if lay is not None:
+            lay.activate()
+        self.setFixedHeight(self.sizeHint().height())
+
     def set_progress(self, percent: int, phase: str = ""):
-        self._bar.setValue(max(0, min(100, int(percent))))
+        pct = max(0, min(100, int(percent)))
+        self._bar.setValue(pct)
+        self._pct.setText(f"{pct}% complete")
         if phase:
             self._phase.setText(phase)
 
