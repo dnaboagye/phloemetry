@@ -397,3 +397,33 @@ def tool_icon(name: str, color: str = "#D7DEE8") -> QIcon:
 def icon_pixmap(name: str, size: int = 26, color: str = "#D7DEE8") -> QPixmap:
     """A standalone pixmap of a glyph, scaled for use in labels/cards."""
     return tool_icon(name, color).pixmap(size, size)
+
+
+def caret_image_path(color: str = "#5A626F") -> str:
+    """Path to a small down-caret PNG, for a stylesheet ``image: url(...)``.
+
+    Qt's stylesheet engine does not collapse the CSS "transparent borders"
+    triangle into an arrow (it paints a filled box), and the native arrow is easy
+    to miss, so the caret is painted and cached on disk instead. Returned with
+    forward slashes, which is what QSS expects on every platform.
+    """
+    import tempfile
+    from pathlib import Path
+
+    out = Path(tempfile.gettempdir()) / f"phloemetry_caret_{color.lstrip('#')}.png"
+    if not out.exists():
+        s, scale = 12, 3
+        pm = QPixmap(s * scale, s * scale)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.scale(scale, scale)
+        pen = QPen(QColor(color), 1.6)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        p.setPen(pen)
+        p.drawPolyline(QPolygonF([QPointF(2.6, 4.6), QPointF(6.0, 8.0),
+                                  QPointF(9.4, 4.6)]))
+        p.end()
+        pm.save(str(out))
+    return str(out).replace("\\", "/")

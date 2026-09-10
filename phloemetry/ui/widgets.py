@@ -39,6 +39,45 @@ from ..core.schema import (
 from ..core.units import SUPPORTED_UNITS
 
 
+def _combo_qss() -> str:
+    """Combo styling with an unmistakable drop-down caret.
+
+    Long model names live in these fields, so the popup is allowed to grow wider
+    than the field (see :func:`_fit_popup`) and the arrow is an explicit painted
+    caret rather than the easily-missed native indicator.
+    """
+    from .icons import caret_image_path
+    caret = caret_image_path("#5A626F")
+    return f"""
+QComboBox {{
+    border: 1px solid #B9C0CC; border-radius: 5px; padding: 3px 28px 3px 8px;
+    background: #FFFFFF; color: #1A1F27; min-height: 21px;
+}}
+QComboBox:hover {{ border-color: #2563EB; }}
+QComboBox::drop-down {{
+    subcontrol-origin: padding; subcontrol-position: center right;
+    width: 22px; border-left: 1px solid #D5DAE3;
+}}
+QComboBox::down-arrow {{ image: url({caret}); width: 12px; height: 12px; }}
+QComboBox QAbstractItemView {{
+    border: 1px solid #B9C0CC; background: #FFFFFF; color: #1A1F27;
+    selection-background-color: #2563EB; selection-color: #FFFFFF;
+    outline: none; padding: 2px;
+}}
+"""
+
+
+def _fit_popup(combo) -> None:
+    """Widen the drop-down list to the longest entry, so names are never cut off.
+
+    The field itself stays narrow to fit the side panel; only the popup grows.
+    """
+    fm = combo.fontMetrics()
+    widest = max((fm.horizontalAdvance(combo.itemText(i)) for i in range(combo.count())),
+                 default=0)
+    combo.view().setMinimumWidth(widest + 44)
+
+
 class CollapsibleSection(QWidget):
     """A header button that expands/collapses a content widget (accordion item)."""
 
@@ -175,7 +214,7 @@ class ParamsPanel(QWidget):
         lay.setSpacing(8)
 
         # --- Analysis mode (+ the model picker, shown only in model mode) ----
-        self.sec_mode = CollapsibleSection("Analysis mode")
+        self.sec_mode = CollapsibleSection("Mode of Analysis")
         mv = QVBoxLayout(self.sec_mode.content)
         mv.setContentsMargins(6, 8, 6, 4)
         self._mode_form = QFormLayout()
@@ -204,6 +243,10 @@ class ParamsPanel(QWidget):
         # Select the first built-in model by default, if any.
         if self._bundled:
             self._model_path = next(iter(self._bundled.values()))
+        qss = _combo_qss()
+        for combo in (self.strategy, self.model_combo):
+            combo.setStyleSheet(qss)
+            _fit_popup(combo)
         mv.addLayout(self._mode_form)
         lay.addWidget(self.sec_mode)
         self.sec_mode.set_open(True)         # the mode is worth seeing at a glance
@@ -329,11 +372,14 @@ class ParamsPanel(QWidget):
             if path:
                 # Add (or reuse) an entry for the chosen file and select it.
                 self.model_combo.insertItem(0, f"{Path(path).name}  (file)", path)
+                _fit_popup(self.model_combo)     # a longer name may have arrived
                 self.model_combo.setCurrentIndex(0)
             else:
                 self.model_combo.setCurrentIndex(0)
             return
         self._model_path = data
+        # The field is narrow, so surface the full name on hover as well.
+        self.model_combo.setToolTip(self.model_combo.currentText().strip())
 
     def params(self) -> AnalysisParams:
         p = AnalysisParams()
@@ -406,10 +452,11 @@ class ResultsPanel(QWidget):
             f"Porosity (pore area / plate area): <b>{porosity:.3f}</b><br>"
             f"{k_line}"
             f"<hr><b>{s.count}</b> pores ({s.excluded_count} excluded)<br>"
-            f"Mean pore area: {s.mean_area_um2:.3f} µm² · median {s.median_area_um2:.3f} · "
-            f"SD {s.sd_area_um2:.3f}<br>"
-            f"Min pore area: {s.min_area_um2:.3f} µm² · "
-            f"max {s.max_area_um2:.3f} µm²<br>"
+            f"Min pore area: {s.min_area_um2:.3f} µm²<br>"
+            f"Max pore area: {s.max_area_um2:.3f} µm²<br>"
+            f"Median pore area: {s.median_area_um2:.3f} µm²<br>"
+            f"Mean pore area: {s.mean_area_um2:.3f} µm² "
+            f"<span style='color:#8A94A6;'>(SD {s.sd_area_um2:.3f})</span><br>"
             f"Total pore area: {s.total_pore_area_um2:.3f} µm²")
         self.table.setRowCount(len(result.pores))
         for row, p in enumerate(result.pores):
