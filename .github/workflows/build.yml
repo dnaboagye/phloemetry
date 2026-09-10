@@ -65,7 +65,13 @@ jobs:
       - name: Zip one-folder build
         shell: pwsh
         run: Compress-Archive -Path dist/Phloemetry/* -DestinationPath Phloemetry-windows-x64.zip
+      # Workflow artifacts are a convenience for branch builds. On a tag the
+      # Release assets are the deliverable (and live in different storage), so
+      # skip the upload there, and never let it fail the job: artifact storage is
+      # a fixed quota, and a full quota must not block publishing a release.
       - uses: actions/upload-artifact@v4
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        continue-on-error: true
         with:
           name: Phloemetry-windows-x64
           path: Phloemetry-windows-x64.zip
@@ -116,7 +122,10 @@ jobs:
           ln -s /Applications /tmp/dmgstage/Applications
           hdiutil create -volname "Phloemetry" -srcfolder /tmp/dmgstage -ov \
             -format UDZO "$NAME.dmg"
+      # See the note in build-windows: skipped on tags, never fatal otherwise.
       - uses: actions/upload-artifact@v4
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        continue-on-error: true
         with:
           name: Phloemetry-macos-${{ matrix.arch }}
           path: Phloemetry-${{ matrix.arch }}.dmg
