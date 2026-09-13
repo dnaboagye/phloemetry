@@ -228,3 +228,30 @@ def test_calibration_prompt_hides_apply_all_for_a_single_image(qapp):
     dlg = CalibrationPromptDialog(first_name="only.tif", count=1)
     assert dlg._apply_all.isHidden()
     assert dlg.decision()["apply_all"] is True
+
+
+def test_cancel_is_not_swallowed_by_a_per_image_except(qapp):
+    """A job that catches Exception around each image must still stop."""
+    from phloemetry.ui.worker import AnalysisWorker
+    tally = {"n": 0, "n_files": 20, "failures": []}
+    seen = {}
+
+    def job(emit):
+        for i in range(20):
+            try:
+                emit(i * 5, f"{i}")          # emit *inside* the try
+                tally["n"] += 1
+            except Exception as e:           # the batch's per-image guard
+                tally["failures"].append(str(e))
+        return dict(tally)
+
+    w = AnalysisWorker(job, partial=tally)
+    w.finished_ok.connect(lambda r: seen.__setitem__("ok", r))
+    w.cancelled.connect(lambda p: seen.__setitem__("cancelled", p))
+    w.cancel()
+    w.start()
+    assert w.wait(5000)
+    qapp.processEvents()
+    assert "ok" not in seen
+    assert seen["cancelled"] is tally
+    assert tally["failures"] == []           # not logged as 20 failures

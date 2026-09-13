@@ -22,8 +22,15 @@ from typing import Callable
 from PySide6.QtCore import QThread, Signal
 
 
-class Cancelled(Exception):
-    """Raised inside a job, from ``emit``, once the user has asked to stop."""
+class Cancelled(BaseException):
+    """Raised inside a job, from ``emit``, once the user has asked to stop.
+
+    A ``BaseException`` on purpose: batch jobs wrap each image in
+    ``except Exception`` to log a failure and move on, and a cancel must never be
+    mistaken for one of those. Deriving from ``Exception`` would let a job that
+    passes ``emit`` down into the per-image analysis swallow the stop, record
+    "Cancelled" against every remaining image, and run to the end anyway.
+    """
 
 
 class AnalysisWorker(QThread):
