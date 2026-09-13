@@ -182,21 +182,288 @@ recomputed after every manual pore/plate correction.
 
 **User inputs** (Mullendore et al. took both from longitudinal sections):
 
-| Symbol | Meaning | Where it comes from |
-|--------|---------|---------------------|
-| `l`  | sieve element length (µm) | longitudinal sections, per species/sample |
-| `lp` | sieve plate thickness (µm) | longitudinal sections, per species/sample |
+| Symbol | Meaning | Where it comes from | App default |
+|--------|---------|---------------------|-------------|
+| `l`  | sieve element length (µm) | longitudinal sections, per species/sample | none, must be entered |
+| `lp` | sieve plate thickness (µm) | longitudinal sections, per species/sample | 0.19 |
+
+`lp` defaults to 0.19 µm because sub-micron is what has actually been measured:
+Mullendore et al. report **0.39 µm for *Phyllostachys***, taken from longitudinal
+sections. The 1.0 µm used throughout Knoblauch et al. (2016) for *Ipomoea* is a
+constant assumed in that paper's source data, not a measurement.
+
+`lp` is load-bearing in three separate places, which is why it is worth measuring
+rather than accepting a default:
+
+1. **k itself.** Dropping `lp` from 1.0 to 0.2 µm raised k by a median 2.94x
+   without the entrance term, but only 1.73x with it.
+2. **How much the entrance term matters.** Below about `lp` = 0.5 µm the entrance
+   resistance, not the channel, is what limits flow.
+3. **Whether an angled-plate correction can be trusted** (§7.4), since the bore
+   offset is `lp · tan θ`.
+
+> A structural point worth knowing: **k has a ceiling of `r²/8`**. As `l` grows the
+> lumen term becomes the bottleneck, so k saturates at a value set by plate area
+> alone. (The Knoblauch 2016 source data carries exactly this as a column, "Lumen
+> conductivity r²/8".) No choice of `l` or `lp` can push k past it, which is worth
+> checking before concluding that a measurement disagrees with a published value.
 
 **Reported values.** `None` (blank in exports) when l/lp are not supplied, which
 is deliberately distinct from `0.0` — the latter is a real result meaning a plate
 with no open pores.
 
-> Caveat worth knowing when comparing numbers: the paper's *averaged* form
-> (equation 1) carries a pore entrance/exit term `(8·lp + 3π·rp)` that equation 2,
-> as printed, does not — it uses plain Poiseuille flow `rp⁴/(8·lp)` per pore. That
-> omission is part of why the authors found k "significantly higher when
-> calculated in the latter way." Our k is directly comparable to their per-pore
-> values, but runs higher than a Sampson-corrected calculation.
+### 7.1 Pore entrance resistance (Sampson term), optional
+
+The paper's *averaged* form (equation 1) carries a pore entrance/exit term
+`(8·lp + 3π·rp)` that equation 2, as printed, does not: it uses plain Poiseuille
+flow `rp⁴/(8·lp)` per pore. That omission is part of why the authors found k
+"significantly higher when calculated in the latter way."
+
+**Include pore entrance resistance (Sampson)** puts the term back, so each pore
+contributes `rp⁴/(8·lp + 3π·rp)`. This matches the resistance used by Knoblauch,
+Knoblauch, Mullendore, Savage, Babst, Beecher, Dodgen, Jensen & Holbrook (2016),
+*eLife* 5:e15341 ([10.7554/eLife.15341](https://doi.org/10.7554/eLife.15341)),
+appendix equation A3:
+
+```
+R_p,i = 8·η·lp / (π·rp⁴)  +  3·η / rp³
+```
+
+**On by default in the app**, because at a sub-micron `lp` the entrance term is
+the larger part of the per-pore denominator (71% at `lp` = 0.2 µm for a typical
+pore), so leaving it out overstates the plate term roughly 3.5-fold. The *schema*
+default stays off, so a result recorded before this setting existed still reads
+back with the convention it was computed under. Which form to use is a reporting
+decision, not a correctness one, which is why it is a setting rather than a fixed
+choice.
+
+**Checked against published geometry.** Running both forms over the *Ipomoea nil*
+sieve tube parameters in that paper's own figure source data, against the
+conductivity it reports:
+
+| Form | Ratio to the published k |
+|------|--------------------------|
+| Equation 2 as printed (default) | ~1.31× (range 1.10 to 1.48) |
+| With the Sampson entrance term  | ~0.84× (range 0.64 to 0.93) |
+
+Numbers computed one way are **not comparable** with numbers computed the other,
+so the setting is written into the analysis parameters, shown beside k in the
+results panel, and carried into the audit sheet of every export.
+
+### 7.2 Per-pore contribution to k
+
+Pores are hydraulic conductances **in parallel**, so pore *p*'s share of the plate
+term is its weight over the sum of all weights. Without the entrance correction
+`lp` is the same for every pore on a plate and cancels, and `rp⁴ = (a/π)²`, so the
+share reduces to
+
+```
+share_p = a_p² / Σ_q a_q²
+```
+
+which needs only pore areas: not `l`, not `lp`, not `k` itself. **With** the
+entrance correction `lp` no longer cancels, because it is added to `3π·rp` rather
+than multiplying it, so the real `lp` is used.
+
+Because contribution goes as the square of area, a small number of pores usually
+carries most of the conductance, and a segmentation error in one large pore moves
+k far more than it moves porosity. Merging two pores into one is the common case:
+holding total open area constant, splitting one pore into three lowers k by about
+a quarter.
+
+**Banding is by pore count, not by conductance.** Pores are ranked by share, then
+the top 15% *of pores* form band 1, the next 60% band 2, and the remaining 25%
+band 3 (all three cut points are settings). The conductance each band carries
+therefore varies from plate to plate, and that variation is the reported result:
+on eight reviewed *Cucurbita* plates the top band carried 30% to 40% of k while
+the bottom quarter of pores carried under 5%.
+
+Contributions are **relative**, so they are recomputed after every pore add,
+delete or exclude, alongside porosity and k. Excluded pores are reset to blank
+rather than keeping a stale figure. Exports carry `k_contribution_pct` and
+`k_contribution_band` per pore, and the three band shares per plate.
+
+The display is a view: toggling it recomputes nothing and changes no measurement.
+
+### 7.3 Partial plate reconstruction
+
+Optional, off by default, and available only when k is being computed. Implemented
+in `core/reconstruct.py`.
+
+Plates are routinely cut through during sectioning, or have their margin hidden
+by an overhanging sidewall. Mullendore et al. hit the same problem and solved it
+by hand: their Figure 3A caption records that marginal portions were "sometimes
+covered by overhanging sidewalls", so the plate area `a_s` "had to be estimated to
+some extent" to correct the conductivity of the visible area `a_v`. This automates
+that acknowledged manual estimate.
+
+**Boundary.** In intact architecture the plate spans the tube, inset from the wall
+by roughly a constant. Rather than detect which arc is missing — fragile, and
+different for a straight cut than a curved occlusion — we take a quantile of the
+radial plate-to-tube gap as the inset and rebuild the plate as the tube eroded by
+it. Cut arcs sit at larger gaps and simply do not influence a low quantile, so no
+arc detection is needed.
+
+**Pores.** Not synthesised. Pore size varies with radius (Figure 3C: large pores
+centrally, small at the margin) and the missing region is marginal by definition,
+so sampling the whole-plate distribution would place large pores where small ones
+belong. And because conductance goes as the fourth power of radius, one stray
+synthetic pore swings k by tens of percent. Instead we estimate the one aggregate
+k needs, the summed pore conductance weight:
+
+```
+W_missing = Σ over radial bands  A_missing(band) × density(band) × mean_weight(band)
+```
+
+with density and mean weight measured per normalised-radius band in the observed
+region. The weights come from the same function k uses, so the Sampson setting
+flows through automatically.
+
+**Two gates, both required.** Reconstruction is refused unless the plate really
+spans the tube:
+
+| Gate | Limit | Catches |
+|------|-------|---------|
+| Gap uniformity (40th/10th percentile of the gap) | 2.5 | Obliquely sectioned tubes, whose outline dwarfs the plate irregularly |
+| Inset as a fraction of plate radius | 0.25 | A small plate sitting *concentrically* in a large tube, whose gap is uniform but enormous |
+| Visible fraction | 0.75 | Too little left to model |
+
+Neither of the first two is sufficient alone: a concentric small plate has a
+perfectly uniform gap, and an irregular spanning plate has a small inset.
+
+**Calibration.** The thresholds were measured, not chosen. Complete reviewed
+plates were cut by known fractions at six angles and the reconstruction compared
+against the intact truth (`scripts/validate_reconstruction.py`, 288 cuts over 8
+plates). Varying the visible-fraction floor post hoc:
+
+| Floor | Accepted | Median abs k error | p90 | Cases >15% | Cases >25% |
+|-------|---------:|-------------------:|----:|-----------:|-----------:|
+| 0.60 | 102 | 3.3% | 13.1% | 6 | 4 |
+| 0.65 | 88 | 2.7% | 10.4% | 4 | 2 |
+| 0.70 | 68 | 2.6% | 9.2% | 2 | 1 |
+| **0.75** | **55** | **2.5%** | **6.7%** | **0** | **0** |
+
+0.75 is the first floor at which nothing in the sweep exceeded 15% error. It also
+refuses plates with 25% to 30% missing that reconstructed accurately; the trade is
+deliberate, because a refusal is visible and leaves the measured k intact while a
+silent 30% error is not recoverable.
+
+The inset quantile was calibrated the same way: 0.40 gave the flattest bias across
+cut fractions (+3.2% to -0.4%), where 0.10 sat at +7% throughout and 0.65
+collapsed to -18% as the cut contaminated it.
+
+**Reporting.** Nothing is substituted. `conductivity_k_um2` stays the measured
+value; the estimate appears as `conductivity_k_reconstructed_um2` alongside
+`visible_fraction`, `reconstructed_plate_area_um2` and any refusal reason. A
+quantity that could not be measured is written as null, never as a plausible
+number. The results panel labels the estimate "this is an estimate, not a
+measurement".
+
+> The thresholds come from eight plates of one species, with only three
+> non-spanning examples. Re-run the sweep on a new species rather than assuming
+> they carry over.
+
+### 7.4 Angled plate correction
+
+Optional, off by default, available only when k is being computed. Implemented in
+`core/tilt.py`.
+
+Larger tubes set their plates at an angle to increase surface area. Seen face-on,
+an angled plate and every pore in it are foreshortened: lengths along one
+direction are compressed by `cos θ`. Areas are therefore too small by `cos θ`, and
+since conductance goes as the square of pore area, k is biased down. The
+correction is `a_true = a_projected / cos θ` applied to the plate and each pore.
+Estimating θ from one face-on image is the whole problem.
+
+**Why the textbook estimator fails.** The standard approach says pores are circles
+in the plate plane, so their projected axis ratio *is* `cos θ`. Measured on eight
+reviewed plates, the median pore axis ratio was **0.49 to 0.69 on every plate**,
+including ones square to the viewer. Sieve pores are intrinsically elongated.
+Reading `cos θ` off the axis ratio would claim every plate is tilted 47 to 61
+degrees.
+
+**What works.** Tilt is a uniform affine compression. It does not need pores to be
+round, only **randomly oriented**. Compression makes their major axes cluster
+perpendicular to it, so we search for the `(c, φ)` whose removal makes the
+orientation distribution most uniform. Validated by applying a known compression
+to a real plate whose pores show no intrinsic alignment:
+
+| True `c` | True axis | Fitted `c` | Fitted axis |
+|---|---|---|---|
+| 1.00 | n/a | 0.97 | n/a (no signal, correct) |
+| 0.87 | 30° | 0.90 | 30° |
+| 0.71 | 110° | 0.68 | 111° |
+| 0.50 | 70° | 0.50 | 72° |
+| 0.34 | 150° | 0.33 | 150° |
+
+**Two gates.** Intrinsically *aligned* pores look exactly like tilt, so a second
+independent measurement must agree: the plate outline, which tilt compresses by
+the same factor in the same direction.
+
+| Gate | Limit | Catches |
+|------|-------|---------|
+| Orientation signal, `R` over its uniform expectation | 2.0 | Plates square to the viewer: nothing to measure |
+| Pore vs outline direction | 25° | Intrinsically aligned pores, or a naturally elliptical plate |
+| Pore vs outline ratio | 0.20 | The same |
+
+On the reviewed set this refused 5 of 8 plates: two for no signal, three for
+disagreement, including one the microscopist independently confirmed was near
+perpendicular. The three it accepted were angled 46 to 54 degrees, and two of
+those are exactly the plates §7.3 declined as obliquely sectioned.
+
+**Bore occlusion makes the result a lower bound.** A pore is a channel through a
+plate of thickness `lp`, not a hole in a film, and the channel runs normal to the
+plate face. Viewed at an angle the near and far rims separate by `lp · tan θ`, and
+what is visible is their overlap, which is *smaller* than the true aperture
+projected. So the measured pore areas are already under-measured and dividing by
+`cos θ` does not fully recover them. Past an offset of 0.25 pore diameters the
+result is flagged `tilt_k_is_lower_bound` and the correction is still applied,
+because a partly corrected value beats none.
+
+Severity scales linearly with `lp`, which is entered per project and varies by
+species:
+
+| `lp` | Offset at θ=50° | As a fraction of a 1.1 µm pore |
+|---|---|---|
+| 1.0 µm | 1.19 µm | 1.08 |
+| 0.5 µm | 0.60 µm | 0.54 |
+| 0.15 µm | 0.18 µm | 0.16 |
+
+`lp` therefore sets both k itself and how far the tilt result can be trusted, which
+makes it worth measuring from longitudinal sections rather than assuming.
+
+**Compound plates** are treated as one surface with one angle. A plate divided by
+wall bars still sits in one tube and gets one conductivity. The bars carry no flow
+but are part of the plate, so they stay in the plate area; excluding them would
+inflate porosity and k. The segmented outline already encloses them (measured: the
+plate polygon is 7% to 28% larger than the convex hull of the pore field).
+
+**Reporting.** Measured areas are never mutated. `conductivity_k_um2` stays the
+measured value; `conductivity_k_tilt_corrected_um2`, `tilt_theta_deg` and
+`tilt_k_is_lower_bound` sit alongside it.
+
+### 7.5 Seeing the estimates
+
+Every estimate has an optional overlay, each toggled separately and each purely a
+view: turning one on recomputes nothing and changes no measurement.
+
+| Layer | Shows | Available when |
+|-------|-------|----------------|
+| Pore contribution to k | Each pore filled by its band (§7.2) | k is computed |
+| Estimated intact plate | The reconstructed outline dashed, the missing region shaded, and the percentage actually measured (§7.3) | Reconstruction is on |
+| Plate inclination | The hinge the plate is tipped about (solid), the direction it is foreshortened along (dashed, shorter by `cos θ`), the angle, and the face-on outline (§7.4) | Tilt correction is on |
+
+**Estimated geometry is drawn in magenta everywhere**, deliberately distinct from
+the three measured-outline colours (amber tube, blue plate, green pore) and from
+the contribution ramp, so an estimate can never be mistaken for a measurement at a
+glance. Estimated outlines are dashed; measured ones are solid.
+
+The face-on outline is skipped when it would run outside the image, which is
+common past about 45 degrees. A clipped outline crossing every edge is noise, and
+the axes and the angle already carry the information.
+
+All layers render in exported annotated images as well as on screen, so a figure
+matches what was reviewed.
 
 ## 8. Reproducibility
 

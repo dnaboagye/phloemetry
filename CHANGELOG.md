@@ -1,5 +1,92 @@
 # Changelog
 
+## 0.3.0 (unreleased)
+
+### Added
+- **Pore entrance resistance (Sampson term)**, a checkbox under the conductivity
+  settings. Each pore then contributes `rp⁴/(8·lp + 3π·rp)` instead of
+  `rp⁴/(8·lp)`, matching Knoblauch et al. (2016) *eLife* 5:e15341 eq. A3 rather
+  than Mullendore et al. (2010) eq. 2 as printed. Off by default, so existing
+  results keep their meaning. Checked against the *Ipomoea nil* geometry in the
+  2016 paper's own source data: the default form returns about 1.31x that paper's
+  reported conductivity, the corrected form about 0.84x. The choice is recorded
+  in the analysis parameters, named beside k in the results panel, and written to
+  the audit sheet of every export, because values computed the two ways are not
+  comparable.
+- **Per-pore contribution to k**, a toggle under the conductivity settings
+  (available once k is computed). Colours each pore by its share of the plate's
+  conductance, as translucent fills that sit under the annotations rather than
+  replacing them. Pores are banded by *count*: the top 15%, the next 60% and the
+  remaining 25%, all three cut points adjustable. Since conductance goes as the
+  square of pore area, a handful of pores usually carries most of it; on eight
+  reviewed plates the top band carried 30% to 40% of k and the bottom quarter of
+  pores carried under 5%. The banding also surfaces merged-pore segmentation
+  errors, which move k far more than they move porosity. Exports gained
+  `k_contribution_pct` and `k_contribution_band` per pore, and the three band
+  shares per plate.
+- **Conductivity settings in the export audit sheet.** `l`, `lp`, the entrance
+  correction and the formula name were not recorded anywhere in exports before.
+- **Conductivity per plate in the plate export.** `conductivity_k_um2` was
+  computed and displayed but never written to the plates table.
+
+- **Partial plate reconstruction**, a checkbox under the conductivity settings.
+  Plates cut through during sectioning, or with their margin hidden by an
+  overhanging sidewall, get their intact area and k estimated from how closely the
+  plate approaches the sieve tube wall, plus a radial model of the pore population
+  that was measured. Automates the manual estimate Mullendore et al. (2010)
+  describe in their Figure 3A caption. The missing pores are *not* synthesised:
+  what k needs is one aggregate, the summed pore conductance weight, and
+  estimating it directly avoids both the marginal-pore bias and the variance a
+  stochastic sprinkle would carry. Estimates never replace measurements; they
+  appear in their own columns beside them, with the visible fraction and any
+  refusal reason, and unmeasurable quantities are written as null. Refused when
+  less than 75% of the plate is visible or the plate does not span the tube.
+  Thresholds were calibrated by cutting known fractions from complete reviewed
+  plates and measuring the error, not chosen: see `docs/ALGORITHMS.md` §7.3 and
+  `scripts/validate_reconstruction.py`.
+- **Angled plate correction**, a checkbox under the conductivity settings.
+  Estimates how far a plate is tilted out of the viewing plane and undoes the
+  foreshortening of its areas. The textbook estimator (read `cos θ` off the pore
+  axis ratio) does not work here: measured across eight reviewed plates, pores are
+  intrinsically elongated with a median axis ratio of 0.49 to 0.69 even when the
+  plate is square on, so that method would claim every plate is tilted ~50°.
+  Instead the angle is found as the affine compression whose removal makes pore
+  *orientations* most uniform, which needs pores to be randomly oriented but not
+  round, then cross-checked against the plate outline; both must agree, since
+  intrinsically aligned pores otherwise mimic tilt. Compound plates are treated as
+  one surface with one angle, dividing bars included in the plate area. Where the
+  plate is thick relative to its pores, part of each aperture is hidden before it
+  is measured, so the corrected k is flagged as a lower bound; that threshold
+  scales with the entered `lp`. Measured areas are never altered; the correction
+  is reported alongside. See `docs/ALGORITHMS.md` §7.4.
+- **Overlays for every estimate**, each separately toggleable and each purely a
+  view. The estimated intact plate is drawn as a dashed outline with the missing
+  region shaded and the measured percentage labelled; an angled plate gets its
+  hinge, its foreshortening direction, the measured angle, and a face-on outline.
+  Estimated geometry is magenta throughout, distinct from the measured tube, plate
+  and pore colours, and dashed where measured outlines are solid. Both render in
+  exported images as well as on screen.
+
+### Changed
+- **`lp` now defaults to 0.19 µm and the Sampson entrance term is on**, in the app.
+  Sub-micron plate thickness is what has actually been measured (0.39 µm in
+  *Phyllostachys*, Mullendore et al. 2010); the 1.0 µm from Knoblauch et al. (2016)
+  is an assumed constant in that paper's source data. At sub-micron `lp` the
+  entrance term is the larger part of the per-pore denominator, so omitting it
+  overstates the plate term about 3.5-fold. Schema defaults are unchanged, so a
+  result recorded before these settings existed still reads back with the
+  convention it was computed under.
+- **Re-analysing inside a project now asks its scope**: this image only, or all
+  analysed images with the current settings. Settings are usually changed because
+  the first pass used the wrong ones, and silently re-running only the open image
+  left a project half analysed one way and half the other. The all-images path
+  backs up the annotations first and names how many reviewed images would lose
+  their corrections; *this image only* is the default button.
+- **The review list ends somewhere.** On the last image, *Save and next* becomes
+  *Save and export results*, or plain *Export results* when every image is already
+  reviewed, since Save sits beside it. Previously the last image reported "end of
+  the list" and left the export to be found in a menu.
+
 ## 0.2.0
 
 ### Added

@@ -86,6 +86,7 @@ class NavRibbon(QFrame):
     save_next_requested = Signal()
     prev_requested = Signal()
     next_requested = Signal()
+    export_requested = Signal()
 
     def __init__(self, parent):
         super().__init__(parent)
@@ -110,12 +111,48 @@ class NavRibbon(QFrame):
         self.btn_save.clicked.connect(self.save_requested)
         self.btn_save_next = QPushButton(tool_icon("next", "#FFFFFF"), " Save and next")
         self.btn_save_next.setObjectName("Primary")
-        self.btn_save_next.clicked.connect(self.save_next_requested)
+        self.btn_save_next.clicked.connect(self._on_advance)
         for b in (self.btn_prev, self.btn_next, self.btn_save, self.btn_save_next):
             b.setIconSize(QSize(16, 16))
         for b in (self.btn_prev, self.btn_next, self.btn_save, self.btn_save_next):
             lay.addWidget(b)
+        self._advance_mode = "next"
         self.set_project_mode(False)
+
+    def _on_advance(self):
+        """The rightmost button changes job at the end of the review list."""
+        if self._advance_mode == "export":
+            self.export_requested.emit()
+        else:
+            self.save_next_requested.emit()
+
+    def set_advance_mode(self, mode: str):
+        """Set what the rightmost button does: ``next``, ``save_export`` or ``export``.
+
+        Reviewing runs down a list, so the last image has nowhere to go next.
+        There the button becomes the obvious next action instead of a dead end:
+        *Save and export results* while the image is still unreviewed, and plain
+        *Export results* once everything is reviewed, since Save already exists
+        beside it and would be the only thing left to repeat.
+        """
+        from .icons import tool_icon
+        self._advance_mode = mode
+        if mode == "export":
+            self.btn_save_next.setIcon(tool_icon("save", "#FFFFFF"))
+            self.btn_save_next.setText(" Export results")
+            self.btn_save_next.setToolTip("Every image is reviewed. Export the project results.")
+        elif mode == "save_export":
+            self.btn_save_next.setIcon(tool_icon("save", "#FFFFFF"))
+            self.btn_save_next.setText(" Save and export results")
+            self.btn_save_next.setToolTip(
+                "Last image in the list: save this one, then export the project results.")
+        else:
+            self.btn_save_next.setIcon(tool_icon("next", "#FFFFFF"))
+            self.btn_save_next.setText(" Save and next")
+            self.btn_save_next.setToolTip("Save this image and move to the next.")
+        self.adjustSize()
+        if self.parent() is not None:
+            self.place_bottom_right()
 
     def set_project_mode(self, in_project: bool):
         """Project: Previous/Next/Save/Save-and-next. Single image: Save only."""

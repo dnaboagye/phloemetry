@@ -196,6 +196,24 @@ class ConductivityParams(_Tolerant):
         default=0.0, ge=0.0, description="l — sieve element length (µm), from longitudinal views.")
     plate_thickness_um: float = Field(
         default=0.0, ge=0.0, description="lp — sieve plate thickness (µm), from longitudinal views.")
+    # Sampson pore entrance/exit resistance. Off reproduces Mullendore et al.
+    # eq. 2; on matches Knoblauch et al. (2016) eq. A3 and lowers k. Recorded
+    # here so every result says which convention produced its numbers.
+    entrance_correction: bool = Field(
+        default=False,
+        description="Include the Sampson pore entrance term (8 lp + 3 pi rp).")
+    # Count-percentile cut points for the per-pore contribution display.
+    # The bottom band is whatever is left over.
+    contribution_top_pct: float = Field(default=15.0, ge=0.0, le=100.0)
+    contribution_mid_pct: float = Field(default=60.0, ge=0.0, le=100.0)
+    # Estimate the intact geometry of plates that were cut through or occluded.
+    # Always reported *beside* the measured values, never in place of them.
+    reconstruct_partial: bool = Field(
+        default=False,
+        description="Estimate intact plate area and k for partially imaged plates.")
+    correct_tilt: bool = Field(
+        default=False,
+        description="Detect an angled plate and undo the foreshortening of its areas.")
 
     def is_usable(self) -> bool:
         return bool(self.enabled and self.sieve_element_length_um > 0
@@ -240,6 +258,12 @@ class PoreMeasurement(BaseModel):
     source: MeasurementSource = MeasurementSource.AUTO
     polygon: Polygon = Field(default_factory=list)
     plate_id: Optional[int] = None
+    # Share of the parent plate's conductance carried by this pore (0..1), and
+    # the count-percentile band it falls in (1 = top). Both are None unless
+    # conductivity was computed. Relative quantities: they are recomputed
+    # whenever the plate's pore set changes.
+    k_contribution_frac: Optional[float] = None
+    k_contribution_band: Optional[int] = None
 
 
 class TubeMeasurement(BaseModel):
@@ -266,6 +290,53 @@ class PoreStats(BaseModel):
     excluded_count: int = 0
 
 
+class PlateReconstructionRecord(BaseModel):
+    """Estimated intact geometry of a plate that was only partly imaged.
+
+    Every field here is an *estimate*. It sits beside the measured values and
+    never replaces them, so a reader can always tell which is which. ``ok`` is
+    False when the estimate was refused, in which case ``notes`` says why and
+    ``conductivity_k_um2`` stays None rather than being filled with a guess.
+    """
+
+    ok: bool = False
+    reconstructed_area_um2: Optional[float] = None
+    visible_fraction: Optional[float] = None
+    inset_um: Optional[float] = None
+    gap_uniformity: Optional[float] = None
+    conductivity_k_um2: Optional[float] = None
+    estimated_missing_pores: Optional[float] = None
+    # Outline of the estimated intact plate, for drawing over the image.
+    reconstructed_polygon: Polygon = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+
+
+class PlateTiltRecord(BaseModel):
+    """How far a plate is tilted out of the viewing plane, and the resulting k.
+
+    Like the reconstruction record, everything here is an estimate reported beside
+    the measured values. ``ok`` False means no trustworthy tilt was found, which
+    most often means the plate is square to the viewer.
+
+    A compound plate divided by wall bars is treated as one surface with one
+    angle: the bars carry no flow but are part of the plate, so they stay in the
+    plate area rather than being excluded.
+    """
+
+    ok: bool = False
+    cos_theta: Optional[float] = None
+    theta_deg: Optional[float] = None
+    axis_deg: Optional[float] = None
+    outline_ratio: Optional[float] = None
+    angle_disagreement_deg: Optional[float] = None
+    orientation_signal: Optional[float] = None
+    bore_offset_ratio: Optional[float] = None
+    severe_bore_occlusion: bool = False
+    corrected_plate_area_um2: Optional[float] = None
+    conductivity_k_um2: Optional[float] = None
+    notes: list[str] = Field(default_factory=list)
+
+
 class PlateMeasurement(BaseModel):
     id: int
     area_um2: float
@@ -279,6 +350,15 @@ class PlateMeasurement(BaseModel):
     # Sieve tube–specific conductivity k (µm²), per Mullendore et al. 2010.
     # None when the user has not supplied sieve element length / plate thickness.
     conductivity_k_um2: Optional[float] = None
+    # Summed conductance share of each contribution band [top, middle, bottom].
+    # Empty unless conductivity was computed. Bands are by pore count, so these
+    # shares vary per plate and are themselves a reported result.
+    contribution_band_shares: list[float] = Field(default_factory=list)
+    # Partial-plate estimate, when reconstruction was enabled and attempted.
+    # None means it was never run; a record with ok=False means it was refused.
+    reconstruction: Optional[PlateReconstructionRecord] = None
+    # Angled-plate estimate, when tilt correction was enabled and attempted.
+    tilt: Optional[PlateTiltRecord] = None
 
     @property
     def porosity(self) -> float:

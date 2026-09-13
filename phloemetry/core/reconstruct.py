@@ -1,0 +1,574 @@
+"""Estimate the intact geometry of a sieve plate that was only partly imaged.
+
+Why this exists
+---------------
+Plates are routinely cut through during sectioning, or have their margin hidden
+by an overhanging sidewall, so a large share of micrographs show only part of a
+plate. Mullendore, Windt, Van As & Knoblauch (2010), *Plant Cell* 22:579, hit the
+same problem and handled it by hand: their Figure 3A caption records that
+"marginal portions of the sieve plate were sometimes covered by overhanging
+sidewalls", so the sieve plate area ``a_s`` "had to be estimated to some extent"
+to correct the conductivity of the visible area ``a_v``. This module automates
+that acknowledged manual estimate.
+
+How the boundary is reconstructed
+---------------------------------
+In intact architecture the plate spans the sieve tube, inset from the tube wall
+by roughly a constant. So rather than trying to detect precisely which arc is
+missing — which is fragile, and differs between a straight microtome cut and a
+curved sidewall occlusion — we use the observation that survives either:
+
+    where the plate comes closest to the tube, that gap is the true inset
+
+Take a low quantile of the radial gap between plate and tube boundaries (the
+closest approaches, which are intact by construction), then reconstruct the whole
+plate as the tube eroded by that inset. Cut and occluded arcs sit at larger gaps
+and simply do not influence the low quantile, so no arc detection is needed.
+
+The assumption behind that is checked before it is trusted. If the plate really
+does span the tube, the gap is nearly constant all the way round, so the ratio of
+its 40th to its 10th percentile sits near 1; see :func:`gap_uniformity`. When the
+tube has been cut obliquely its cross-section is far larger than the plate lens
+inside it, the gap varies wildly, and the ratio climbs. A second gate catches the
+case that one misses — a small plate sitting concentrically in a large tube, whose
+gap is uniform but enormous — by requiring the inset to be a small fraction of the
+plate radius. Failing either gate refuses the estimate rather than reporting it,
+because there is no inset to measure.
+
+How the missing pores are handled
+---------------------------------
+Not by synthesising pores. Two reasons:
+
+* Pore size is not spatially uniform. Mullendore et al. Figure 3C shows large
+  pores centrally and small ones at the margin, read there as accommodating
+  laminar flow. The missing region is by definition marginal, so drawing from the
+  whole-plate size distribution would place large pores where small ones belong
+  and overestimate k.
+* Conductance goes as the fourth power of pore radius, so whether one synthetic
+  large pore lands or not swings k by tens of percent. That variance is not
+  defensible in a reported number.
+
+What k actually needs from the missing region is one aggregate: the summed pore
+*conductance weight* (see :func:`~.conductivity.pore_conductance_weights`, which
+already accounts for the Sampson entrance term when it is enabled). We estimate
+it from a radial model fitted to the observed pores:
+
+    W_missing = sum over radial bands of  A_missing(band) * density(band) * mean_weight(band)
+
+with pore areal density and mean weight both measured per normalised-radius band
+in the observed region. One number, from measured quantities, with no stochastic
+component.
+
+Reporting
+---------
+Nothing here overwrites a measurement. The caller keeps the measured k and adds
+the reconstructed one beside it, together with ``visible_fraction`` so a reader
+can see how much was estimated. :func:`reconstruct_plate` refuses outright below
+``min_visible_fraction``.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from typing import Optional, Sequence
+
+import cv2
+import numpy as np
+
+from . import conductivity as conductivity_ops
+from .schema import PoreMeasurement
+
+# Angular resolution of the polar profiles. 180 bins is 2 degrees, fine enough
+# for a boundary that is already a polygon approximation.
+N_ANGULAR = 180
+# Radial bands for the pore model. Few enough that each holds a usable pore
+# count on a plate of ~150 pores, enough to capture a centre-to-margin trend.
+N_RADIAL = 5
+
+# Calibrated on eight reviewed Cucurbita plates by cutting known fractions away
+# and comparing against the intact truth (scripts/validate_reconstruction.py).
+# Re-check these on a new species rather than assuming they carry over.
+#
+# Quantile of the plate-to-tube gap taken as the inset. Lower values are immune
+# to a cut arc but over-estimate the plate; higher values fit better until the
+# cut starts contaminating them. 0.40 was the flattest across cut fractions:
+# median area error stayed within +3.2% to -0.4% from a 10% cut to a 50% cut,
+# where 0.10 sat at +7% throughout and 0.65 collapsed to -18%.
+INSET_QUANTILE = 0.40
+# Below this share of the plate visible, refuse: too little is left to model.
+# Set from the sweep, not chosen. Accepting every reconstruction and then varying
+# the floor post hoc over 288 synthetic cuts gave:
+#
+#   floor  accepted  median |k err|  p90 |k err|  cases >15%  cases >25%
+#   0.60      102         3.3%          13.1%          6           4
+#   0.65       88         2.7%          10.4%          4           2
+#   0.70       68         2.6%           9.2%          2           1
+#   0.75       55         2.5%           6.7%          0           0
+#
+# 0.75 is the first floor at which nothing in the sweep exceeded 15% error, so
+# that is where it sits. For comparison, the naive alternative of treating the
+# visible fragment as a whole plate ran about -8% at 30% missing and -12% at 40%.
+#
+# The cost is real: it also refuses plates with 25% to 30% missing, which the
+# sweep reconstructed accurately (median -0.6%). The trade is deliberate. A
+# refusal is visible and leaves the measured k intact; a silent 30% error in a
+# spreadsheet is not recoverable. Lower it to 0.70 to buy that band back, at
+# roughly a 1-in-150 chance of an error above 15%.
+MIN_VISIBLE_FRACTION = 0.75
+# Above this gap ratio the plate does not span the tube and there is no inset to
+# measure. Spanning plates measured 1.5 to 2.3, non-spanning 2.7 to 3.8, and the
+# separation held after a 30% cut. Only three non-spanning plates were available,
+# so treat the threshold as provisional.
+MAX_GAP_UNIFORMITY = 2.5
+# Second, independent gate. Gap uniformity detects a plate that sits *irregularly*
+# inside its tube, but a small plate sitting concentrically in a large one has a
+# perfectly uniform gap and would slip through. So also require the inset to be a
+# small fraction of the plate radius: spanning plates measured 0.05 to 0.11, and
+# an obliquely sectioned tube gave 0.92. Both gates are needed; neither alone is
+# sufficient.
+MAX_INSET_RATIO = 0.25
+
+
+@dataclass
+class PlateReconstruction:
+    """The estimated intact geometry of one partially imaged plate.
+
+    ``ok`` is False when the estimate was refused; ``warnings`` says why. Every
+    field is reported alongside the measured values, never in place of them.
+    """
+
+    ok: bool
+    observed_area_um2: float
+    reconstructed_area_um2: float
+    # NaN where the quantity could not be measured at all, as opposed to measured
+    # and found wanting. Serialised as null rather than a misleading number.
+    visible_fraction: float
+    inset_um: float
+    gap_uniformity: float
+    observed_weight: float
+    estimated_missing_weight: float
+    k_reconstructed_um2: Optional[float] = None
+    # Outline of the estimated intact plate, in pixels, for drawing over the
+    # image. Empty when the estimate was refused.
+    reconstructed_polygon: list = field(default_factory=list)
+    n_pores_observed: int = 0
+    estimated_missing_pores: float = 0.0
+    warnings: list[str] = field(default_factory=list)
+
+
+# --------------------------------------------------------------------------- #
+# geometry helpers
+# --------------------------------------------------------------------------- #
+def _poly_i32(poly) -> np.ndarray:
+    return np.array([[int(round(x)), int(round(y))] for x, y in poly], dtype=np.int32)
+
+
+def _mask_from_poly(poly, shape: tuple[int, int]) -> np.ndarray:
+    m = np.zeros(shape, dtype=np.uint8)
+    if len(poly) >= 3:
+        cv2.fillPoly(m, [_poly_i32(poly)], 1)
+    return m
+
+
+def _radius_profile(poly, centre: tuple[float, float],
+                    n_ang: int = N_ANGULAR) -> np.ndarray:
+    """Distance from ``centre`` to the polygon boundary, per angular bin.
+
+    Bins with no boundary sample are filled by circular interpolation from their
+    neighbours, so a coarse polygon still yields a dense profile. Returns NaN
+    everywhere if the polygon is degenerate.
+    """
+    prof = np.full(n_ang, np.nan, dtype=float)
+    if len(poly) < 3:
+        return prof
+    pts = np.asarray(poly, dtype=float)
+    # Densify: interpolate along each edge so every angular bin gets a sample.
+    seg = []
+    for i in range(len(pts)):
+        a, b = pts[i], pts[(i + 1) % len(pts)]
+        n = max(2, int(np.hypot(*(b - a)) / 2) + 1)
+        seg.append(a + (b - a) * np.linspace(0, 1, n, endpoint=False)[:, None])
+    dense = np.vstack(seg)
+    dx = dense[:, 0] - centre[0]
+    dy = dense[:, 1] - centre[1]
+    r = np.hypot(dx, dy)
+    idx = ((np.arctan2(dy, dx) + math.pi) / (2 * math.pi) * n_ang).astype(int) % n_ang
+    # Outermost sample wins: the boundary is star-shaped about the centroid for
+    # the convex-ish plates this applies to, and taking the max is stable.
+    prof = np.full(n_ang, -np.inf, dtype=float)
+    np.maximum.at(prof, idx, r)
+    prof[np.isinf(prof)] = np.nan
+    if np.all(np.isnan(prof)):
+        return prof
+    # Fill gaps by wrapping interpolation.
+    good = ~np.isnan(prof)
+    xs = np.arange(n_ang)
+    prof = np.interp(xs, xs[good], prof[good], period=n_ang)
+    return prof
+
+
+def _normalised_radius_map(shape: tuple[int, int], centre: tuple[float, float],
+                           profile: np.ndarray) -> np.ndarray:
+    """Per-pixel radius as a fraction of the boundary radius along the same ray."""
+    h, w = shape
+    yy, xx = np.mgrid[0:h, 0:w]
+    dx = xx - centre[0]
+    dy = yy - centre[1]
+    r = np.hypot(dx, dy)
+    n_ang = len(profile)
+    idx = ((np.arctan2(dy, dx) + math.pi) / (2 * math.pi) * n_ang).astype(int) % n_ang
+    edge = profile[idx]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        u = np.where(edge > 0, r / edge, np.inf)
+    return u
+
+
+def estimate_inset(plate_polygon, tube_polygon, centre: tuple[float, float],
+                   *, quantile: float = INSET_QUANTILE,
+                   n_ang: int = N_ANGULAR) -> tuple[float, np.ndarray, np.ndarray]:
+    """Inset of the plate inside the tube, in pixels, from closest approach.
+
+    Returns ``(inset_px, plate_profile, tube_profile)``. The inset is a low
+    quantile of the radial gap rather than its median: cut and occluded arcs push
+    the gap up, and the closest approaches are the arcs that are intact.
+    """
+    pp = _radius_profile(plate_polygon, centre, n_ang)
+    tp = _radius_profile(tube_polygon, centre, n_ang)
+    gap = tp - pp
+    good = np.isfinite(gap)
+    if not good.any():
+        return float("nan"), pp, tp
+    inset = float(np.quantile(gap[good], quantile))
+    return max(0.0, inset), pp, tp
+
+
+def gap_uniformity(plate_polygon, tube_polygon, centre: tuple[float, float],
+                   *, n_ang: int = N_ANGULAR) -> float:
+    """How constant the plate-to-tube gap is: the 40th over the 10th percentile.
+
+    The reconstruction assumes the plate spans the tube inset by roughly a
+    constant. When that holds the gap is nearly the same all the way round and
+    this ratio sits near 1. When it fails — most often because the tube was cut
+    obliquely, so its cross-section is far larger than the plate lens sitting in
+    it — the gap varies wildly and the ratio climbs.
+
+    Both percentiles come from the low end of the distribution, so a cut or
+    occluded arc (which only inflates the high end) barely moves it. Measured on
+    eight reviewed plates it stayed under 2.3 for spanning plates and over 2.7
+    for non-spanning ones, both intact and after a 30% cut.
+    """
+    pp = _radius_profile(plate_polygon, centre, n_ang)
+    tp = _radius_profile(tube_polygon, centre, n_ang)
+    gap = tp - pp
+    gap = gap[np.isfinite(gap)]
+    if gap.size == 0:
+        return float("inf")
+    q10, q40 = np.quantile(gap, [0.10, 0.40])
+    return float(q40 / max(q10, 1e-6))
+
+
+# --------------------------------------------------------------------------- #
+# the pore model
+# --------------------------------------------------------------------------- #
+def _radial_pore_model(pores: Sequence[PoreMeasurement],
+                       observed_mask: np.ndarray,
+                       u_map: np.ndarray,
+                       weights: Sequence[float],
+                       n_bands: int = N_RADIAL) -> tuple[np.ndarray, np.ndarray]:
+    """Pore areal density and mean conductance weight, per normalised-radius band.
+
+    Both are measured only where the plate was actually observed, since that is
+    the only region the pore population is known in. Bands with no observed area
+    return zeros and contribute nothing.
+
+    Returns ``(density_per_px2, mean_weight)``, each length ``n_bands``.
+    """
+    edges = np.linspace(0.0, 1.0, n_bands + 1)
+    density = np.zeros(n_bands)
+    mean_w = np.zeros(n_bands)
+
+    u_obs = u_map[observed_mask.astype(bool)]
+    for b in range(n_bands):
+        lo, hi = edges[b], edges[b + 1]
+        area_px = float(np.count_nonzero((u_obs >= lo) & (u_obs < hi)))
+        if area_px <= 0:
+            continue
+        sel = [w for p, w in zip(pores, weights)
+               if lo <= _pore_u(p, u_map) < hi]
+        if not sel:
+            continue
+        density[b] = len(sel) / area_px
+        mean_w[b] = float(np.mean(sel))
+    return density, mean_w
+
+
+def _pore_u(pore: PoreMeasurement, u_map: np.ndarray) -> float:
+    x, y = pore.centroid_px
+    h, w = u_map.shape
+    xi = min(max(int(round(x)), 0), w - 1)
+    yi = min(max(int(round(y)), 0), h - 1)
+    return float(u_map[yi, xi])
+
+
+# --------------------------------------------------------------------------- #
+# top level
+# --------------------------------------------------------------------------- #
+def reconstruct_plate(
+    plate_polygon,
+    tube_polygon,
+    pores: Sequence[PoreMeasurement],
+    image_shape: tuple[int, int],
+    um_per_px: float,
+    *,
+    element_length_um: float = 0.0,
+    plate_thickness_um: float = 0.0,
+    entrance_correction: bool = False,
+    inset_quantile: float = INSET_QUANTILE,
+    min_visible_fraction: float = MIN_VISIBLE_FRACTION,
+    max_gap_uniformity: float = MAX_GAP_UNIFORMITY,
+    max_inset_ratio: float = MAX_INSET_RATIO,
+    n_bands: int = N_RADIAL,
+) -> PlateReconstruction:
+    """Estimate the intact plate area, missing pore conductance, and k.
+
+    ``pores`` should be the *included* pores of this plate, the same set behind
+    porosity and the measured k. Everything is reported; nothing is substituted
+    for a measurement.
+    """
+    warnings: list[str] = []
+    px2_to_um2 = um_per_px * um_per_px
+
+    plate_mask = _mask_from_poly(plate_polygon, image_shape)
+    tube_mask = _mask_from_poly(tube_polygon, image_shape)
+    obs_area_px = float(plate_mask.sum())
+    obs_area = obs_area_px * px2_to_um2
+
+    weights = conductivity_ops.pore_conductance_weights(
+        [p.area_um2 for p in pores], plate_thickness_um,
+        entrance_correction=entrance_correction)
+    obs_weight = float(sum(weights))
+
+    uniformity = float("inf")          # until the gap can be measured
+
+    def _fail(msg: str) -> PlateReconstruction:
+        return PlateReconstruction(
+            ok=False, observed_area_um2=obs_area, reconstructed_area_um2=float("nan"),
+            visible_fraction=float("nan"), inset_um=float("nan"),
+            gap_uniformity=uniformity,
+            observed_weight=obs_weight, estimated_missing_weight=0.0,
+            n_pores_observed=len(pores), warnings=warnings + [msg])
+
+    if obs_area_px <= 0 or tube_mask.sum() <= 0:
+        return _fail("No plate or tube region to work from.")
+    if len(tube_polygon) < 3:
+        return _fail("Reconstruction needs a sieve tube boundary; none was detected.")
+
+    M = cv2.moments(plate_mask, binaryImage=True)
+    centre = (M["m10"] / M["m00"], M["m01"] / M["m00"])
+
+    uniformity = gap_uniformity(plate_polygon, tube_polygon, centre)
+    inset_px, plate_prof, tube_prof = estimate_inset(
+        plate_polygon, tube_polygon, centre, quantile=inset_quantile)
+    if not math.isfinite(inset_px):
+        return _fail("Could not measure the plate-to-tube gap.")
+
+    plate_r_px = math.sqrt(obs_area_px / math.pi)
+    inset_ratio = inset_px / plate_r_px if plate_r_px > 0 else float("inf")
+    if uniformity > max_gap_uniformity or inset_ratio > max_inset_ratio:
+        why = ("uneven" if uniformity > max_gap_uniformity
+               else "far too wide")
+        warnings.append(
+            f"The plate-to-tube gap is {why} (uniformity {uniformity:.1f}/limit "
+            f"{max_gap_uniformity:.1f}, inset {inset_ratio:.2f} of the plate "
+            f"radius/limit {max_inset_ratio:.2f}) for the plate to be spanning the "
+            "tube. That usually means the tube was sectioned obliquely, so its "
+            "outline is much larger than the plate and gives nothing to "
+            "extrapolate from.")
+        return PlateReconstruction(
+            ok=False, observed_area_um2=obs_area, reconstructed_area_um2=float("nan"),
+            visible_fraction=float("nan"), inset_um=inset_px * um_per_px,
+            gap_uniformity=uniformity, observed_weight=obs_weight,
+            estimated_missing_weight=0.0, n_pores_observed=len(pores),
+            warnings=warnings)
+
+    # Reconstruct: the tube, eroded inward by the observed inset. A true
+    # morphological erosion rather than a radial one, so a non-convex tube keeps
+    # its shape.
+    k = max(1, int(round(inset_px)))
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * k + 1, 2 * k + 1))
+    recon_mask = cv2.erode(tube_mask, kernel)
+    # The reconstruction must contain what was actually seen: erosion can bite
+    # into an observed margin where the real inset varies.
+    recon_mask = np.maximum(recon_mask, plate_mask)
+    recon_area_px = float(recon_mask.sum())
+    recon_area = recon_area_px * px2_to_um2
+    visible = obs_area_px / recon_area_px if recon_area_px > 0 else 1.0
+
+    recon_poly = _mask_to_poly(recon_mask)
+    recon_prof = _radius_profile(recon_poly, centre)
+
+    if visible >= 0.995:
+        warnings.append("Plate appears complete; no reconstruction was needed.")
+    if visible < min_visible_fraction:
+        warnings.append(
+            f"Only {visible * 100:.0f}% of the estimated plate is visible, below the "
+            f"{min_visible_fraction * 100:.0f}% floor. Too much is missing to estimate.")
+        return PlateReconstruction(
+            ok=False, observed_area_um2=obs_area, reconstructed_area_um2=recon_area,
+            visible_fraction=visible, inset_um=inset_px * um_per_px,
+            gap_uniformity=uniformity, observed_weight=obs_weight,
+            estimated_missing_weight=0.0, n_pores_observed=len(pores),
+            warnings=warnings)
+
+    # Pore model over the reconstructed boundary's radial coordinate.
+    u_map = _normalised_radius_map(image_shape, centre, recon_prof)
+    density, mean_w = _radial_pore_model(pores, plate_mask, u_map, weights, n_bands)
+
+    missing_mask = (recon_mask.astype(bool)) & (~plate_mask.astype(bool))
+    u_missing = u_map[missing_mask]
+    edges = np.linspace(0.0, 1.0, n_bands + 1)
+    missing_weight = 0.0
+    missing_pores = 0.0
+    unmodelled_px = 0
+    for b in range(n_bands):
+        area_px = float(np.count_nonzero((u_missing >= edges[b]) & (u_missing < edges[b + 1])))
+        if area_px <= 0:
+            continue
+        if density[b] <= 0:
+            unmodelled_px += int(area_px)
+            continue
+        missing_pores += area_px * density[b]
+        missing_weight += area_px * density[b] * mean_w[b]
+
+    if unmodelled_px > 0 and missing_mask.sum() > 0:
+        frac = unmodelled_px / float(missing_mask.sum())
+        if frac > 0.05:
+            warnings.append(
+                f"{frac * 100:.0f}% of the missing area lies in radial bands with no "
+                "observed pores, so its contribution could not be modelled and is "
+                "treated as zero. The estimate is a lower bound.")
+
+    k_recon = conductivity_ops.conductivity_from_plate_term(
+        obs_weight + missing_weight, recon_area, element_length_um)
+
+    return PlateReconstruction(
+        ok=True,
+        observed_area_um2=obs_area,
+        reconstructed_area_um2=recon_area,
+        visible_fraction=visible,
+        inset_um=inset_px * um_per_px,
+        gap_uniformity=uniformity,
+        observed_weight=obs_weight,
+        estimated_missing_weight=missing_weight,
+        k_reconstructed_um2=k_recon,
+        reconstructed_polygon=_mask_to_poly(recon_mask, simplify=True),
+        n_pores_observed=len(pores),
+        estimated_missing_pores=missing_pores,
+        warnings=warnings,
+    )
+
+
+def _mask_to_poly(mask: np.ndarray, *, simplify: bool = False):
+    """Largest external contour of a mask, as a list of points.
+
+    ``simplify`` reduces a pixel-stepped contour of ~900 vertices to a few dozen.
+    Used for the outline that gets stored and drawn: the raw contour is one vertex
+    per pixel step, which bloats the sidecar and makes a dashed stroke look solid.
+    The radial profile still uses the unsimplified contour.
+    """
+    cnts, _ = cv2.findContours(mask.astype(np.uint8), cv2.RETR_EXTERNAL,
+                               cv2.CHAIN_APPROX_SIMPLE)
+    if not cnts:
+        return []
+    c = max(cnts, key=cv2.contourArea)
+    if simplify:
+        eps = 0.004 * cv2.arcLength(c, True)
+        c = cv2.approxPolyDP(c, eps, True)
+    return [(float(p[0][0]), float(p[0][1])) for p in c]
+
+
+# --------------------------------------------------------------------------- #
+# Validation: synthetic occlusion
+# --------------------------------------------------------------------------- #
+# Reconstruction cannot be validated on real partial plates, because their intact
+# geometry is exactly what is unknown. So we manufacture the ground truth: take a
+# complete, reviewed plate, cut a known fraction away, reconstruct, and compare
+# against what was there. That is what sets the visible-fraction floor, rather
+# than a guess.
+def _clip_halfplane(poly, normal: tuple[float, float], offset: float):
+    """Sutherland-Hodgman clip of a polygon to ``n . p <= offset``."""
+    nx, ny = normal
+    out = []
+    n = len(poly)
+    for i in range(n):
+        cur = poly[i]
+        prv = poly[i - 1]
+        dc = nx * cur[0] + ny * cur[1] - offset
+        dp = nx * prv[0] + ny * prv[1] - offset
+        if dc <= 0:
+            if dp > 0:                       # entering
+                t = dp / (dp - dc)
+                out.append((prv[0] + t * (cur[0] - prv[0]),
+                            prv[1] + t * (cur[1] - prv[1])))
+            out.append(tuple(cur))
+        elif dp <= 0:                        # leaving
+            t = dp / (dp - dc)
+            out.append((prv[0] + t * (cur[0] - prv[0]),
+                        prv[1] + t * (cur[1] - prv[1])))
+    return out
+
+
+def _poly_area(poly) -> float:
+    if len(poly) < 3:
+        return 0.0
+    p = np.asarray(poly, dtype=float)
+    x, y = p[:, 0], p[:, 1]
+    return 0.5 * abs(float(np.dot(x, np.roll(y, -1)) - np.dot(np.roll(x, -1), y)))
+
+
+def occlude_polygon(poly, remove_fraction: float, angle_rad: float = 0.0,
+                    *, tol: float = 1e-4, max_iter: int = 60):
+    """Cut ``remove_fraction`` of a polygon's area away with a straight chord.
+
+    Mimics a microtome cutting through a plate. ``angle_rad`` sets the direction
+    of the cut normal, so sweeping it tests whether reconstruction depends on
+    which side was lost. Returns the surviving polygon.
+    """
+    remove_fraction = max(0.0, min(0.95, float(remove_fraction)))
+    if remove_fraction <= 0 or len(poly) < 3:
+        return [tuple(p) for p in poly]
+    normal = (math.cos(angle_rad), math.sin(angle_rad))
+    proj = [normal[0] * x + normal[1] * y for x, y in poly]
+    lo, hi = min(proj), max(proj)
+    full = _poly_area(poly)
+    target = full * (1.0 - remove_fraction)
+    kept = poly
+    for _ in range(max_iter):                 # bisect on the cut offset
+        mid = 0.5 * (lo + hi)
+        kept = _clip_halfplane(poly, normal, mid)
+        a = _poly_area(kept)
+        if abs(a - target) <= tol * full:
+            break
+        if a > target:
+            hi = mid
+        else:
+            lo = mid
+    return kept
+
+
+def pores_inside(pores: Sequence[PoreMeasurement], poly) -> list[PoreMeasurement]:
+    """The pores whose centroid falls inside ``poly``.
+
+    Used by the validation sweep to drop the pores that a cut would have taken
+    with it, mirroring how a cut pore is edge-excluded in a real analysis.
+    """
+    if len(poly) < 3:
+        return []
+    cnt = np.array([[[float(x), float(y)]] for x, y in poly], dtype=np.float32)
+    out = []
+    for p in pores:
+        x, y = p.centroid_px
+        if cv2.pointPolygonTest(cnt, (float(x), float(y)), False) >= 0:
+            out.append(p)
+    return out

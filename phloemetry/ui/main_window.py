@@ -58,7 +58,13 @@ from ..core import (
 from ..core import measure as measure_ops
 from ..core import stats as stats_ops
 from ..core.imageio import SUPPORTED_SUFFIXES, LoadedImage
-from ..core.pipeline import analyze_file, compute_plate_conductivity
+from ..core.pipeline import (
+    analyze_file,
+    assign_pore_contributions,
+    compute_plate_conductivity,
+    compute_plate_reconstruction,
+    compute_plate_tilt,
+)
 from ..core.schema import (
     Calibration,
     CalibrationSource,
@@ -424,6 +430,7 @@ class MainWindow(QMainWindow):
         self.nav_ribbon.save_next_requested.connect(self._nav_save_next)
         self.nav_ribbon.prev_requested.connect(lambda: self._nav_go(-1))
         self.nav_ribbon.next_requested.connect(lambda: self._nav_go(+1))
+        self.nav_ribbon.export_requested.connect(self.export_project_results)
         self.canvas.resized.connect(self.nav_ribbon.place_bottom_right)
         self.nav_ribbon.hide()
 
@@ -447,13 +454,35 @@ class MainWindow(QMainWindow):
         return [i["path"] for i in self.project.qc_items()]
 
     def _update_nav_ribbon(self):
-        in_project = len(self._nav_paths()) > 1
+        paths = self._nav_paths()
+        in_project = len(paths) > 1
         self.nav_ribbon.set_project_mode(in_project)
+        if in_project:
+            self.nav_ribbon.set_advance_mode(self._advance_mode(paths))
         if self.loaded is not None:
             self.nav_ribbon.show()
             self.nav_ribbon.place_bottom_right()
         else:
             self.nav_ribbon.hide()
+
+    def _advance_mode(self, paths: list[str]) -> str:
+        """What the rightmost nav button should do from where we are now.
+
+        Only the last image in the review list changes it: there is nothing to
+        advance to, so the button becomes the export that would otherwise be
+        hunted for in a menu. Once every image is reviewed the Save half is
+        redundant, since Save sits right beside it.
+        """
+        if self.loaded is None or not paths:
+            return "next"
+        cur = str(Path(self.loaded.path).resolve())
+        last = str(Path(paths[-1]).resolve())
+        if cur != last:
+            return "next"
+        items = self.project.qc_items() if self.project is not None else []
+        present = [i for i in items if not i["missing"]]
+        all_reviewed = bool(present) and all(i["reviewed"] for i in present)
+        return "export" if all_reviewed else "save_export"
 
     def _nav_save(self):
         """Save the current annotation and mark it reviewed in the QC list."""
@@ -462,9 +491,15 @@ class MainWindow(QMainWindow):
             return
         self.result.reviewed = True      # pressing Save = "I have reviewed this"
         self.save_to_project()           # persists + refreshes the QC panel
+        self._update_nav_ribbon()        # last image may now read "Export results"
 
     def _nav_save_next(self):
         self._nav_save()
+        # On the last image the button is "Save and export results", so there is
+        # nowhere to advance to; export instead of reporting "end of the list".
+        if self._advance_mode(self._nav_paths()) in ("save_export", "export"):
+            self.export_project_results()
+            return
         self._nav_go(+1)
 
     def _nav_go(self, delta: int):
@@ -502,6 +537,9 @@ class MainWindow(QMainWindow):
         self.cal_panel.manual_um_per_px_applied.connect(self._apply_manual_calibration)
         self.cal_panel.use_metadata_requested.connect(self._apply_metadata_calibration)
         self.params_panel.analyze_requested.connect(self.run_analysis)
+        self.params_panel.contribution_view_changed.connect(self._on_contribution_view)
+        self.params_panel.reconstruction_view_changed.connect(self._on_reconstruction_view)
+        self.params_panel.tilt_view_changed.connect(self._on_tilt_view)
 
         self.canvas.scalebar_drawn.connect(self._on_scalebar_drawn)
         self.canvas.pore_delete_requested.connect(self._delete_pore)
@@ -619,6 +657,85 @@ class MainWindow(QMainWindow):
             return f"Model {name} is analyzing"
         return "Classic Analysis"
 
+    def _ask_reanalysis_scope(self) -> str | None:
+        """Ask whether a re-run applies to this image or the whole project.
+
+        Returns ``"one"``, ``"all"``, or ``None`` when cancelled. Only asks when
+        re-analysing inside a project that has other analysed images: settings
+        are usually changed because the first pass used the wrong ones (the wrong
+        strategy, say), and silently fixing only the open image leaves the
+        project half analysed one way and half the other.
+        """
+        if self.project is None or self.result is None:
+            return "one"
+        items = [i for i in self.project.qc_items() if not i["missing"]]
+        n = len(items)
+        if n <= 1:
+            return "one"
+        reviewed = sum(1 for i in items if i["reviewed"])
+        name = Path(self.project.root).name
+        this_name = Path(self.loaded.path).name
+
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Question)
+        box.setWindowTitle("Re-analyse")
+        text = (f"Re-analyse with the current settings "
+                f"({self._strategy_label(self.params_panel.params())})?"
+                f"<br><br>“{name}” has <b>{n} analysed image(s)</b>. Applying the "
+                f"settings to all of them keeps the project consistent.")
+        if reviewed:
+            text += (f"<br><br>Re-analysing all replaces every saved annotation. "
+                     f"<b>{reviewed} reviewed image(s) would lose their manual "
+                     f"corrections</b>, which are also your training ground truth. "
+                     f"A copy is saved alongside the project first.")
+        box.setText(text)
+        one = box.addButton(f"This image only ({this_name})", QMessageBox.AcceptRole)
+        allb = box.addButton(f"All {n} images", QMessageBox.DestructiveRole)
+        box.addButton("Cancel", QMessageBox.RejectRole)
+        box.setDefaultButton(one)            # the non-destructive choice
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is one:
+            return "one"
+        if clicked is allb:
+            return "all"
+        return None
+
+    def _on_contribution_view(self, on: bool):
+        """Toggle the k-contribution overlay. View only: nothing is recomputed.
+
+        If k has not been computed for the loaded result, the pores carry no
+        contribution figures and the layer would draw nothing, so say so rather
+        than leaving the user staring at an unchanged image.
+        """
+        self.canvas.show_contributions = bool(on)
+        self.canvas.render_overlays()
+        if on and self.result is not None:
+            has = any(getattr(p, "k_contribution_band", None) is not None
+                      for p in self.result.pores)
+            if not has:
+                self.statusBar().showMessage(
+                    "Contributions appear after an analysis with conductivity enabled.")
+
+    def _on_reconstruction_view(self, on: bool):
+        """Toggle the estimated-plate overlay. View only; nothing is recomputed."""
+        self.canvas.show_reconstruction = bool(on)
+        self.canvas.render_overlays()
+        if on and self.result is not None and not any(
+                getattr(pl, "reconstruction", None) is not None
+                and pl.reconstruction.ok for pl in self.result.plates):
+            self.statusBar().showMessage(
+                "No plate here has an accepted reconstruction to draw.")
+
+    def _on_tilt_view(self, on: bool):
+        """Toggle the inclination readout. View only; nothing is recomputed."""
+        self.canvas.show_tilt = bool(on)
+        self.canvas.render_overlays()
+        if on and self.result is not None and not any(
+                getattr(pl, "tilt", None) is not None and pl.tilt.ok
+                for pl in self.result.plates):
+            self.statusBar().showMessage("No plate here was found to be tilted.")
+
     def run_analysis(self):
         if self.loaded is None:
             QMessageBox.information(self, "No image", "Open a micrograph first.")
@@ -630,6 +747,14 @@ class MainWindow(QMainWindow):
             return
         if self._worker is not None and self._worker.isRunning():
             return                           # ignore re-clicks while one is running
+
+        scope = self._ask_reanalysis_scope()
+        if scope is None:
+            return                           # cancelled
+        if scope == "all":
+            items = [i for i in self.project.qc_items() if not i["missing"]]
+            self._run_project_reanalysis(self.project, items)
+            return
 
         loaded, cal, params = self.loaded, self.calibration, self.params_panel.params()
         self._set_analyze_enabled(False)
@@ -902,6 +1027,16 @@ class MainWindow(QMainWindow):
             # follow every manual add/delete/exclude and plate redraw.
             pl.conductivity_k_um2 = compute_plate_conductivity(
                 pl.area_um2, plate_pores, self.result.params)
+            # Contributions are shares, so they shift whenever the pore set does.
+            assign_pore_contributions(pl, plate_pores, self.result.params)
+            # Redrawing a tube or plate boundary changes the reconstruction too.
+            tube_poly = next((t.polygon for t in self.result.tubes
+                              if t.id == pl.tube_id), [])
+            pl.reconstruction = compute_plate_reconstruction(
+                pl, tube_poly, plate_pores,
+                (self.result.image_height, self.result.image_width),
+                self.result.calibration.um_per_px_x, self.result.params)
+            pl.tilt = compute_plate_tilt(pl, plate_pores, self.result.params)
         self.result.image_stats = stats_ops.compute_pore_stats(self.result.pores)
         self.canvas.render_overlays(self.result)
         self.results_panel.set_result(self.result)
@@ -1119,6 +1254,17 @@ class MainWindow(QMainWindow):
         if box.clickedButton() is not go:
             return
 
+        self._run_project_reanalysis(project, items)
+
+    def _run_project_reanalysis(self, project: Project, items: list[dict]):
+        """Re-analyse the given project images with the current settings.
+
+        Shared by Restart (from a project tile) and by "apply to all images"
+        when re-analysing from the working window. Both are destructive, so both
+        back the annotations up first; the caller owns the confirmation, because
+        the two arrive with different framing.
+        """
+        name = Path(project.root).name
         backup = self._backup_annotations(project)
         params = self.params_panel.params()
         override = self.calibration if (self.calibration and

@@ -9,6 +9,8 @@ are visible but distinguishable from measured pores.
 
 from __future__ import annotations
 
+import math
+
 import cv2
 import numpy as np
 
@@ -21,6 +23,15 @@ COLOR_PORE = (0, 230, 0)        # green
 COLOR_PORE_EXCLUDED = (120, 120, 120)  # gray
 COLOR_LABEL = (255, 255, 255)
 
+# Contribution bands, high to low (BGR). Colourblind-safe orange-to-blue ramp:
+# the reds of Mullendore et al. Figure 3C are hard to separate with deuteranopia.
+BANDS = ((20, 96, 214), (100, 190, 246), (215, 170, 120))
+
+# Estimated geometry is magenta everywhere. Deliberately distinct from all three
+# measured-outline colours (amber tube, blue plate, green pore) and from the
+# contribution ramp, so an estimate can never be mistaken for a measurement.
+COLOR_ESTIMATE = (200, 60, 210)   # BGR
+
 
 def _to_bgr(base: np.ndarray) -> np.ndarray:
     if base.ndim == 2:
@@ -29,6 +40,48 @@ def _to_bgr(base: np.ndarray) -> np.ndarray:
         # Assume incoming display arrays are RGB; convert to BGR for cv2 drawing.
         return cv2.cvtColor(base, cv2.COLOR_RGB2BGR)
     return base.copy()
+
+
+def _label_with_halo(img, text, org, color, scale, thick):
+    """Text with a dark outline, so it stays legible over bright cell wall."""
+    cv2.putText(img, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0),
+                thick + 3, cv2.LINE_AA)
+    cv2.putText(img, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, color,
+                thick, cv2.LINE_AA)
+
+
+def _dashed_poly(img, pts, color, width, dash: float = 14.0):
+    """Draw a closed polygon dashed: estimated geometry is never drawn solid.
+
+    Dashes are laid out along cumulative arc length rather than per edge, so a
+    contour made of many short segments still dashes instead of looking solid.
+    """
+    p = _poly(pts).astype(float)
+    n = len(p)
+    if n < 2:
+        return
+    carry = 0.0                       # distance travelled since the last flip
+    on = True
+    for i in range(n):
+        a, b = p[i], p[(i + 1) % n]
+        seg = float(np.hypot(*(b - a)))
+        t = 0.0
+        while t < seg:
+            step = min(dash - carry, seg - t)
+            if on:
+                pa = a + (b - a) * (t / seg)
+                pb = a + (b - a) * ((t + step) / seg)
+                cv2.line(img, (int(pa[0]), int(pa[1])), (int(pb[0]), int(pb[1])),
+                         color, width, cv2.LINE_AA)
+            t += step
+            carry += step
+            if carry >= dash:
+                carry = 0.0
+                on = not on
+
+
+def _dashed_line(img, p0, p1, color, width, dash: float = 12.0):
+    _dashed_poly(img, [p0, p1, p1, p0], color, width, dash)
 
 
 def _poly(pts):
@@ -43,6 +96,9 @@ def render_overlay(
     show_plates: bool = True,
     show_pores: bool = True,
     show_labels: bool = True,
+    show_contributions: bool = False,
+    show_reconstruction: bool = False,
+    show_tilt: bool = False,
     thickness: int = 2,
 ) -> np.ndarray:
     """Return an RGB image with overlays drawn. ``base_image`` may be gray or RGB."""
@@ -55,6 +111,37 @@ def render_overlay(
     plate_w = max(2, int(round(thickness * scale)))
     pore_w = max(1, int(round(thickness * 0.8 * scale)))
 
+    if show_reconstruction:
+        # Shade what was estimated rather than measured, and dash the intact edge.
+        for pl in result.plates:
+            rc = getattr(pl, "reconstruction", None)
+            if rc is None or not rc.ok or len(rc.reconstructed_polygon) < 3:
+                continue
+            shade = canvas.copy()
+            cv2.fillPoly(shade, [_poly(rc.reconstructed_polygon)], COLOR_ESTIMATE)
+            if len(pl.polygon) >= 3:
+                cv2.fillPoly(shade, [_poly(pl.polygon)], (0, 0, 0))
+                mask = np.zeros(canvas.shape[:2], np.uint8)
+                cv2.fillPoly(mask, [_poly(rc.reconstructed_polygon)], 1)
+                cv2.fillPoly(mask, [_poly(pl.polygon)], 0)
+                blended = cv2.addWeighted(
+                    canvas, 0.72,
+                    np.full_like(canvas, COLOR_ESTIMATE, dtype=np.uint8), 0.28, 0.0)
+                canvas[mask.astype(bool)] = blended[mask.astype(bool)]
+            _dashed_poly(canvas, rc.reconstructed_polygon, COLOR_ESTIMATE,
+                         max(2, int(round(thickness * scale))))
+
+    if show_contributions:
+        # Translucent fills under the outlines, so the banding never reads as an
+        # annotation. Pores without a band (k not computed) are simply skipped.
+        fill = canvas.copy()
+        for pore in result.pores:
+            b = getattr(pore, "k_contribution_band", None)
+            if b is None or not (1 <= b <= 3) or len(pore.polygon) < 3:
+                continue
+            cv2.fillPoly(fill, [_poly(pore.polygon)], BANDS[b - 1])
+        cv2.addWeighted(fill, 0.58, canvas, 0.42, 0.0, dst=canvas)
+
     if show_tubes:
         for t in result.tubes:
             if len(t.polygon) >= 3:
@@ -63,9 +150,57 @@ def render_overlay(
         for p in result.plates:
             if len(p.polygon) >= 3:
                 cv2.polylines(canvas, [_poly(p.polygon)], True, COLOR_PLATE, plate_w)
+    if show_tilt:
+        for pl in result.plates:
+            tl = getattr(pl, "tilt", None)
+            if tl is None or not tl.ok or not tl.cos_theta:
+                continue
+            cx, cy = pl.centroid_px
+            comp = math.radians(tl.axis_deg or 0.0)
+            hinge = comp + math.pi / 2.0
+            xs = [p[0] for p in pl.polygon] or [cx]
+            ys = [p[1] for p in pl.polygon] or [cy]
+            # Keep the indicator roughly within the plate rather than spanning
+            # the frame, so it reads as belonging to this plate.
+            span = max(30.0, 0.40 * max(max(xs) - min(xs), max(ys) - min(ys)))
+            w = max(2, int(round(thickness * scale)))
+            # Hinge solid: the axis the plate is tipped about, nothing foreshortened
+            # along it. Compression dashed and shorter by cos(theta): the direction
+            # lengths are squashed.
+            hdx, hdy = math.cos(hinge) * span, math.sin(hinge) * span
+            cv2.line(canvas, (int(cx - hdx), int(cy - hdy)),
+                     (int(cx + hdx), int(cy + hdy)), COLOR_ESTIMATE, w, cv2.LINE_AA)
+            cl = span * tl.cos_theta
+            cdx, cdy = math.cos(comp) * cl, math.sin(comp) * cl
+            _dashed_line(canvas, (cx - cdx, cy - cdy), (cx + cdx, cy + cdy),
+                         COLOR_ESTIMATE, w)
+            # The plate as it would look face-on: stretched back out along the
+            # compression direction. This is exactly what the correction undoes.
+            # Skipped when it would not fit in frame, which is common at large
+            # angles: a clipped outline running off every edge is noise, and the
+            # angle and axes already carry the information.
+            if len(pl.polygon) >= 3 and tl.cos_theta > 0:
+                ca, sa = math.cos(comp), math.sin(comp)
+                flat = []
+                for x, y in pl.polygon:
+                    dx, dy = x - cx, y - cy
+                    al = (dx * ca + dy * sa) / tl.cos_theta
+                    ac = -dx * sa + dy * ca
+                    flat.append((cx + al * ca - ac * sa, cy + al * sa + ac * ca))
+                h, wpx = canvas.shape[:2]
+                if all(0 <= fx < wpx and 0 <= fy < h for fx, fy in flat):
+                    _dashed_poly(canvas, flat, COLOR_ESTIMATE, max(1, w - 1), dash=18.0)
+            _label_with_halo(canvas, f"{tl.theta_deg:.0f} deg",
+                             (int(cx) + 10, int(cy) - 10), COLOR_ESTIMATE,
+                             max(0.85, font_scale * 2.2), lab_th + 2)
+
     if show_pores:
         for pore in result.pores:
             color = COLOR_PORE_EXCLUDED if pore.excluded else COLOR_PORE
+            if show_contributions and not pore.excluded:
+                # Mute the outline under a heat fill: at full strength the green
+                # competes with the banding and neither reads cleanly.
+                color = tuple(int(c * 0.45) for c in color)
             if len(pore.polygon) >= 3:
                 cv2.polylines(canvas, [_poly(pore.polygon)], True, color, pore_w)
             if show_labels:

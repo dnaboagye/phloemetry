@@ -8,11 +8,14 @@ reproducible from the recorded parameters.
 from __future__ import annotations
 
 from pathlib import Path
+import math
 from typing import Callable, Optional
 
 import numpy as np
 
 from . import conductivity as conductivity_ops
+from . import reconstruct as reconstruct_ops
+from . import tilt as tilt_ops
 from . import measure as measure_ops
 from . import stats as stats_ops
 from .imageio import LoadedImage, load_image
@@ -23,6 +26,8 @@ from .schema import (
     ImageAnalysisResult,
     MeasurementSource,
     PlateMeasurement,
+    PlateReconstructionRecord,
+    PlateTiltRecord,
     PoreMeasurement,
     TubeMeasurement,
 )
@@ -62,7 +67,129 @@ def compute_plate_conductivity(plate_area_um2: float,
         return None
     areas = [p.area_um2 for p in plate_pores if not p.excluded]
     return conductivity_ops.sieve_tube_specific_conductivity(
-        areas, plate_area_um2, cp.sieve_element_length_um, cp.plate_thickness_um)
+        areas, plate_area_um2, cp.sieve_element_length_um, cp.plate_thickness_um,
+        entrance_correction=getattr(cp, "entrance_correction", False))
+
+
+def assign_pore_contributions(plate: PlateMeasurement,
+                              plate_pores: list[PoreMeasurement],
+                              params: AnalysisParams) -> None:
+    """Set each pore's share of its plate's conductance, and the band totals.
+
+    Mutates ``plate_pores`` and ``plate`` in place. Only the *included* pores get
+    a share, matching the set that feeds k and porosity; excluded pores are reset
+    to None so a pore that gets excluded does not keep a stale figure.
+
+    Contributions are relative, so this must run after every change to the plate's
+    pore set, not only at analysis time.
+    """
+    cp = getattr(params, "conductivity", None)
+    usable = cp is not None and cp.is_usable()
+    for p in plate_pores:
+        p.k_contribution_frac = None
+        p.k_contribution_band = None
+    if not usable:
+        plate.contribution_band_shares = []
+        return
+
+    included = [p for p in plate_pores if not p.excluded]
+    if not included:
+        plate.contribution_band_shares = []
+        return
+
+    fracs = conductivity_ops.pore_contribution_fractions(
+        [p.area_um2 for p in included], cp.plate_thickness_um,
+        entrance_correction=getattr(cp, "entrance_correction", False))
+    bands, shares = conductivity_ops.contribution_bands(
+        fracs,
+        getattr(cp, "contribution_top_pct", 15.0),
+        getattr(cp, "contribution_mid_pct", 60.0))
+    for p, f, b in zip(included, fracs, bands):
+        p.k_contribution_frac = f
+        p.k_contribution_band = b
+    plate.contribution_band_shares = shares
+
+
+def compute_plate_reconstruction(plate: PlateMeasurement,
+                                 tube_polygon,
+                                 plate_pores: list[PoreMeasurement],
+                                 image_shape: tuple[int, int],
+                                 um_per_px: float,
+                                 params: AnalysisParams) -> Optional[PlateReconstructionRecord]:
+    """Estimate the intact geometry of a partially imaged plate, or None.
+
+    Returns None when reconstruction is switched off, so a plate that was never
+    assessed is distinguishable from one that was assessed and refused (which
+    comes back as a record with ``ok=False`` and the reason in ``notes``).
+    """
+    cp = getattr(params, "conductivity", None)
+    if cp is None or not getattr(cp, "reconstruct_partial", False) or not cp.is_usable():
+        return None
+    if len(tube_polygon or []) < 3 or len(plate.polygon) < 3:
+        return PlateReconstructionRecord(
+            ok=False,
+            notes=["No sieve tube boundary, so there is nothing to extrapolate from."])
+
+    def _num(x):
+        """NaN means "not measurable here"; store null rather than a fake number."""
+        return None if x is None or (isinstance(x, float) and math.isnan(x)) else float(x)
+
+    res = reconstruct_ops.reconstruct_plate(
+        plate.polygon, tube_polygon, [p for p in plate_pores if not p.excluded],
+        image_shape, um_per_px,
+        element_length_um=cp.sieve_element_length_um,
+        plate_thickness_um=cp.plate_thickness_um,
+        entrance_correction=getattr(cp, "entrance_correction", False))
+    return PlateReconstructionRecord(
+        ok=res.ok,
+        reconstructed_area_um2=_num(res.reconstructed_area_um2),
+        visible_fraction=_num(res.visible_fraction),
+        inset_um=_num(res.inset_um),
+        gap_uniformity=_num(res.gap_uniformity),
+        conductivity_k_um2=_num(res.k_reconstructed_um2),
+        estimated_missing_pores=_num(res.estimated_missing_pores),
+        reconstructed_polygon=[(float(x), float(y)) for x, y in res.reconstructed_polygon],
+        notes=list(res.warnings),
+    )
+
+
+def compute_plate_tilt(plate: PlateMeasurement,
+                       plate_pores: list[PoreMeasurement],
+                       params: AnalysisParams) -> Optional[PlateTiltRecord]:
+    """Estimate the plate's tilt and the k that follows from undoing it, or None.
+
+    Areas are never mutated. The corrected plate area and the corrected k are
+    reported beside the measured ones, so both remain readable and it is always
+    clear which is which.
+    """
+    cp = getattr(params, "conductivity", None)
+    if cp is None or not getattr(cp, "correct_tilt", False) or not cp.is_usable():
+        return None
+
+    included = [p for p in plate_pores if not p.excluded]
+    est = tilt_ops.estimate_tilt(
+        plate.polygon, included, plate_thickness_um=cp.plate_thickness_um)
+
+    rec = PlateTiltRecord(
+        ok=est.ok, cos_theta=est.cos_theta, theta_deg=est.theta_deg,
+        axis_deg=est.axis_deg, outline_ratio=est.outline_ratio,
+        angle_disagreement_deg=est.angle_disagreement_deg,
+        orientation_signal=est.orientation_signal,
+        bore_offset_ratio=est.bore_offset_ratio,
+        severe_bore_occlusion=est.severe_bore_occlusion,
+        notes=list(est.notes))
+    if not est.ok:
+        return rec
+
+    # Foreshortening scales every in-plane area by cos(theta), so undoing it is a
+    # single multiplier on the plate and on each pore alike.
+    f = est.area_factor
+    rec.corrected_plate_area_um2 = plate.area_um2 * f
+    rec.conductivity_k_um2 = conductivity_ops.sieve_tube_specific_conductivity(
+        [p.area_um2 * f for p in included], plate.area_um2 * f,
+        cp.sieve_element_length_um, cp.plate_thickness_um,
+        entrance_correction=getattr(cp, "entrance_correction", False))
+    return rec
 
 
 def analyze_array(
@@ -138,12 +265,19 @@ def analyze_array(
 
         pores.extend(plate_pores)
         pstats = stats_ops.compute_pore_stats(plate_pores)
-        plates.append(PlateMeasurement(
+        plate = PlateMeasurement(
             id=plate_id, area_um2=plate_area, perimeter_um=plate_perim,
             centroid_px=plate_centroid, source=MeasurementSource.AUTO,
             polygon=plate_polygon, tube_id=tube_id, pore_ids=plate_pore_ids,
             stats=pstats,
-            conductivity_k_um2=compute_plate_conductivity(plate_area, plate_pores, params)))
+            conductivity_k_um2=compute_plate_conductivity(plate_area, plate_pores, params))
+        assign_pore_contributions(plate, plate_pores, params)
+        tube_poly = next((t.polygon for t in tubes if t.id == tube_id), [])
+        plate.reconstruction = compute_plate_reconstruction(
+            plate, tube_poly, plate_pores,
+            (loaded.height, loaded.width), calibration.um_per_px_x, params)
+        plate.tilt = compute_plate_tilt(plate, plate_pores, params)
+        plates.append(plate)
 
     if not det.plates:
         warnings.append("No sieve tube / plate regions were detected. Try adjusting "

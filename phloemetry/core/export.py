@@ -46,12 +46,16 @@ def pores_dataframe(result: ImageAnalysisResult) -> pd.DataFrame:
             "centroid_x_px": p.centroid_px[0], "centroid_y_px": p.centroid_px[1],
             "edge_touching": p.edge_touching, "excluded": p.excluded,
             "exclude_reason": p.exclude_reason, "source": p.source.value,
+            # Share of the plate's conductance. Blank unless k was computed.
+            "k_contribution_pct": (None if p.k_contribution_frac is None
+                                   else 100.0 * p.k_contribution_frac),
+            "k_contribution_band": p.k_contribution_band,
         })
     return pd.DataFrame(rows, columns=[
         "pore_id", "plate_id", "area_um2", "area_px", "perimeter_um",
         "equivalent_diameter_um", "eccentricity", "solidity",
         "centroid_x_px", "centroid_y_px", "edge_touching", "excluded",
-        "exclude_reason", "source"])
+        "exclude_reason", "source", "k_contribution_pct", "k_contribution_band"])
 
 
 def plates_dataframe(result: ImageAnalysisResult) -> pd.DataFrame:
@@ -69,6 +73,37 @@ def plates_dataframe(result: ImageAnalysisResult) -> pd.DataFrame:
             "sd_pore_area_um2": s.sd_area_um2,
             "min_pore_area_um2": s.min_area_um2,
             "max_pore_area_um2": s.max_area_um2,
+            "conductivity_k_um2": pl.conductivity_k_um2,
+            "k_share_top_band": (pl.contribution_band_shares[0]
+                                 if len(pl.contribution_band_shares) == 3 else None),
+            "k_share_mid_band": (pl.contribution_band_shares[1]
+                                 if len(pl.contribution_band_shares) == 3 else None),
+            "k_share_low_band": (pl.contribution_band_shares[2]
+                                 if len(pl.contribution_band_shares) == 3 else None),
+        })
+        # Partial-plate estimates go in their own clearly named columns, always
+        # beside the measured ones. A reader skimming the sheet must never mistake
+        # an estimate for a measurement.
+        rc = pl.reconstruction
+        rows[-1].update({
+            "reconstruction_ok": None if rc is None else rc.ok,
+            "visible_fraction": None if rc is None else rc.visible_fraction,
+            "reconstructed_plate_area_um2": None if rc is None else rc.reconstructed_area_um2,
+            "conductivity_k_reconstructed_um2": None if rc is None else rc.conductivity_k_um2,
+            "estimated_missing_pores": None if rc is None else rc.estimated_missing_pores,
+            "reconstruction_notes": None if rc is None else " | ".join(rc.notes),
+        })
+        tl = pl.tilt
+        rows[-1].update({
+            "tilt_detected": None if tl is None else tl.ok,
+            "tilt_theta_deg": None if tl is None else tl.theta_deg,
+            "tilt_cos_theta": None if tl is None else tl.cos_theta,
+            "tilt_corrected_plate_area_um2": None if tl is None else tl.corrected_plate_area_um2,
+            "conductivity_k_tilt_corrected_um2": None if tl is None else tl.conductivity_k_um2,
+            # True means the corrected k is a lower bound: at this angle the plate
+            # thickness hides part of every pore aperture before measurement.
+            "tilt_k_is_lower_bound": None if tl is None else tl.severe_bore_occlusion,
+            "tilt_notes": None if tl is None else " | ".join(tl.notes),
         })
     return pd.DataFrame(rows)
 
@@ -376,6 +411,14 @@ def _params_dataframe(result: ImageAnalysisResult) -> pd.DataFrame:
     flat.update({f"pre.{k}": v for k, v in result.params.preprocessing.model_dump().items()})
     flat.update({f"seg.{k}": v for k, v in result.params.segmentation.model_dump().items()})
     flat.update({f"pore.{k}": v for k, v in result.params.pores.model_dump().items()})
+    # Conductivity settings belong in the audit trail: entrance_correction alone
+    # changes k by roughly a third, so a k without it recorded is unreadable.
+    cp = getattr(result.params, "conductivity", None)
+    if cp is not None:
+        flat.update({f"k.{k}": v for k, v in cp.model_dump().items()})
+        flat["k.formula"] = ("Mullendore 2010 eq.2 + Sampson entrance term"
+                             if getattr(cp, "entrance_correction", False)
+                             else "Mullendore 2010 eq.2")
     return pd.DataFrame([{"parameter": k, "value": v} for k, v in flat.items()])
 
 

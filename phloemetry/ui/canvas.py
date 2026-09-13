@@ -43,6 +43,17 @@ _TUBE = QColor(255, 200, 0)
 _PLATE = QColor(0, 120, 255)
 _PORE = QColor(0, 230, 0)
 _PORE_EXCLUDED = QColor(150, 150, 150)
+
+# Contribution bands, high to low. A colourblind-safe sequential ramp: the
+# red-to-pink of Mullendore et al. Figure 3C is hard to separate with deuteranopia.
+_BAND_SAFE = (QColor(214, 96, 20), QColor(246, 190, 100), QColor(120, 170, 215))
+_BAND_ALPHA = 150
+
+# Estimated geometry is magenta throughout. Deliberately distinct from all three
+# measured-outline colours (amber tube, blue plate, green pore) and from the
+# contribution ramp, so an estimate can never be mistaken for a measurement.
+_ESTIMATE = QColor(210, 60, 200)
+_ESTIMATE_FILL = QColor(210, 60, 200, 70)
 _SCALEBAR = QColor(255, 60, 60)
 _TEMP = QColor(255, 255, 0)
 _MEASURE = QColor(0, 220, 220)
@@ -132,6 +143,12 @@ class MicrographCanvas(QGraphicsView):
         self.show_plates = True
         self.show_pores = True
         self.show_labels = True
+        # Per-pore k contribution overlay. Drawn as translucent fills so it never
+        # reads as an annotation; pore outlines dim while it is on.
+        self.show_contributions = False
+        # Estimated-geometry layers: the reconstructed plate and the tilt readout.
+        self.show_reconstruction = False
+        self.show_tilt = False
 
     # ------------------------------------------------------------------ #
     def set_image(self, arr: np.ndarray, gray_for_livewire: np.ndarray | None = None) -> None:
@@ -201,12 +218,161 @@ class MicrographCanvas(QGraphicsView):
         if self.show_plates:
             for p in self.result.plates:
                 self._add_polygon(p.polygon, self._pen(_PLATE, 2))
+        # Fills go under the outlines so both stay readable.
+        if self.show_reconstruction:
+            self._render_reconstruction()
+        if self.show_contributions:
+            self._render_contributions()
         if self.show_pores:
             for pore in self.result.pores:
                 color = _PORE_EXCLUDED if pore.excluded else _PORE
-                self._add_polygon(pore.polygon, self._pen(color, 1))
+                # Dim the outlines under the heat fills, or the green competes
+                # with the banding and neither reads cleanly.
+                width = 1
+                if self.show_contributions and not pore.excluded:
+                    color = QColor(color)
+                    color.setAlpha(90)
+                self._add_polygon(pore.polygon, self._pen(color, width))
                 if self.show_labels:
                     self._add_label(str(pore.id), pore.centroid_px)
+        if self.show_tilt:
+            self._render_tilt()
+
+    def _render_reconstruction(self):
+        """Shade the part of the plate that was estimated rather than measured.
+
+        The estimated intact outline is drawn dashed and the region between it and
+        the measured plate is filled, so the amount being extrapolated is visible
+        rather than buried in a number.
+        """
+        for pl in self.result.plates:
+            rc = getattr(pl, "reconstruction", None)
+            if rc is None or not rc.ok or len(rc.reconstructed_polygon) < 3:
+                continue
+            recon = self._path(rc.reconstructed_polygon)
+            missing = recon.subtracted(self._path(pl.polygon)) if len(pl.polygon) >= 3 else recon
+
+            fill = QGraphicsPathItem(missing)
+            fill.setPen(QPen(Qt.NoPen))
+            fill.setBrush(QBrush(_ESTIMATE_FILL))
+            self._scene.addItem(fill)
+            self._overlay_items.append(fill)
+
+            pen = self._pen(_ESTIMATE, 2)
+            pen.setStyle(Qt.DashLine)
+            edge = QGraphicsPathItem(recon)
+            edge.setPen(pen)
+            self._scene.addItem(edge)
+            self._overlay_items.append(edge)
+
+            if rc.visible_fraction is not None:
+                self._add_label(f"{rc.visible_fraction * 100:.0f}% measured",
+                                pl.centroid_px, _ESTIMATE)
+
+    def _render_tilt(self):
+        """Draw how the plate is inclined: hinge, foreshortening axis, and angle.
+
+        The solid line is the hinge the plate is tipped about, along which nothing
+        is foreshortened. The arrowed line is the direction lengths are compressed.
+        The dashed outline is the plate as it would look face-on, which is exactly
+        what the correction undoes.
+        """
+        for pl in self.result.plates:
+            tl = getattr(pl, "tilt", None)
+            if tl is None or not tl.ok or tl.cos_theta is None:
+                continue
+            cx, cy = pl.centroid_px
+            # axis_deg is the compression direction; the hinge is perpendicular.
+            comp = math.radians(tl.axis_deg or 0.0)
+            hinge = comp + math.pi / 2.0
+            span = max(30.0, 0.40 * self._poly_extent(pl.polygon))
+
+            hp = self._pen(_ESTIMATE, 2)
+            self._add_line(cx, cy, hinge, span, hp)
+            cp = self._pen(_ESTIMATE, 2)
+            cp.setStyle(Qt.DotLine)
+            self._add_line(cx, cy, comp, span * tl.cos_theta, cp)
+
+            # What the plate would look like rotated flat: stretch it back out
+            # along the compression direction by 1/cos(theta).
+            # Skipped when it would run outside the image: at large angles a
+            # clipped outline crossing every edge is noise, and the axes and the
+            # angle already say what the correction does.
+            if len(pl.polygon) >= 3 and tl.cos_theta > 0:
+                pts = self._stretch(pl.polygon, (cx, cy), comp, 1.0 / tl.cos_theta)
+                rect = self._scene.sceneRect()
+                if all(rect.contains(x, y) for x, y in pts):
+                    pen = self._pen(_ESTIMATE, 1)
+                    pen.setStyle(Qt.DashDotLine)
+                    item = QGraphicsPathItem(self._path(pts))
+                    item.setPen(pen)
+                    self._scene.addItem(item)
+                    self._overlay_items.append(item)
+
+            self._add_label(f"{tl.theta_deg:.0f}°", (cx, cy), _ESTIMATE)
+
+    @staticmethod
+    def _stretch(pts, centre, direction: float, factor: float):
+        """Scale a polygon by ``factor`` along ``direction``, about ``centre``."""
+        cx, cy = centre
+        ca, sa = math.cos(direction), math.sin(direction)
+        out = []
+        for x, y in pts:
+            dx, dy = x - cx, y - cy
+            along = dx * ca + dy * sa          # component along the direction
+            across = -dx * sa + dy * ca        # component perpendicular to it
+            along *= factor
+            out.append((cx + along * ca - across * sa, cy + along * sa + across * ca))
+        return out
+
+    @staticmethod
+    def _poly_extent(pts) -> float:
+        if len(pts) < 2:
+            return 0.0
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        return max(max(xs) - min(xs), max(ys) - min(ys))
+
+    def _add_line(self, cx, cy, angle: float, half_len: float, pen: QPen):
+        dx, dy = math.cos(angle) * half_len, math.sin(angle) * half_len
+        path = QPainterPath()
+        path.moveTo(cx - dx, cy - dy)
+        path.lineTo(cx + dx, cy + dy)
+        item = QGraphicsPathItem(path)
+        item.setPen(pen)
+        self._scene.addItem(item)
+        self._overlay_items.append(item)
+
+    def _path(self, pts) -> QPainterPath:
+        path = QPainterPath()
+        if len(pts) >= 3:
+            path.moveTo(pts[0][0], pts[0][1])
+            for x, y in pts[1:]:
+                path.lineTo(x, y)
+            path.closeSubpath()
+        return path
+
+    def _render_contributions(self):
+        """Fill each pore by its contribution band. Silent when k was not computed."""
+        for pore in self.result.pores:
+            band = getattr(pore, "k_contribution_band", None)
+            if band is None or not (1 <= band <= 3) or len(pore.polygon) < 3:
+                continue
+            color = QColor(_BAND_SAFE[band - 1])
+            color.setAlpha(_BAND_ALPHA)
+            self._add_filled_polygon(pore.polygon, color)
+
+    def _add_filled_polygon(self, pts, color: QColor):
+        path = QPainterPath()
+        path.moveTo(pts[0][0], pts[0][1])
+        for x, y in pts[1:]:
+            path.lineTo(x, y)
+        path.closeSubpath()
+        item = QGraphicsPathItem(path)
+        item.setPen(QPen(Qt.NoPen))
+        item.setBrush(QBrush(color))
+        self._scene.addItem(item)
+        self._overlay_items.append(item)
 
     def _add_polygon(self, pts, pen: QPen):
         if len(pts) < 2:
@@ -221,9 +387,9 @@ class MicrographCanvas(QGraphicsView):
         self._scene.addItem(item)
         self._overlay_items.append(item)
 
-    def _add_label(self, text, centroid):
+    def _add_label(self, text, centroid, color: QColor | None = None):
         item = QGraphicsSimpleTextItem(text)
-        item.setBrush(QBrush(QColor(255, 255, 255)))
+        item.setBrush(QBrush(color or QColor(255, 255, 255)))
         item.setPos(centroid[0] + 2, centroid[1] + 2)
         item.setFlag(item.GraphicsItemFlag.ItemIgnoresTransformations, True)
         self._scene.addItem(item)

@@ -71,3 +71,123 @@ def test_params_gate():
     assert not p.is_usable()                       # still needs l and lp
     p.sieve_element_length_um, p.plate_thickness_um = L, LP
     assert p.is_usable()
+
+
+# --------------------------------------------------------------------------- #
+# Sampson pore entrance resistance (optional; Knoblauch et al. 2016 eq. A3)
+# --------------------------------------------------------------------------- #
+from phloemetry.core.conductivity import (           # noqa: E402
+    contribution_bands,
+    pore_conductance_weights,
+    pore_contribution_fractions,
+)
+
+
+def test_entrance_correction_lowers_k():
+    """Adding a resistance in series can only reduce conductivity."""
+    plain = k_percore([PORE_AREA] * NP, math.pi * R**2, L, LP)
+    corrected = k_percore([PORE_AREA] * NP, math.pi * R**2, L, LP,
+                          entrance_correction=True)
+    assert corrected < plain
+
+
+def test_entrance_correction_matters_most_for_thin_plates():
+    """3*pi*rp competes with 8*lp, so the term dominates as lp shrinks."""
+    def ratio(lp):
+        return (k_percore([PORE_AREA] * NP, math.pi * R**2, L, lp,
+                          entrance_correction=True)
+                / k_percore([PORE_AREA] * NP, math.pi * R**2, L, lp))
+    assert ratio(0.2) < ratio(5.0)
+
+
+def test_entrance_correction_matches_hand_computed_weight():
+    w, = pore_conductance_weights([PORE_AREA], LP, entrance_correction=True)
+    expected = RP**4 / (8 * LP + 3 * math.pi * RP)
+    assert w == pytest.approx(expected, rel=1e-9)
+
+
+def test_weights_ignore_nonpositive_areas():
+    assert pore_conductance_weights([0.0, -1.0, PORE_AREA], LP)[:2] == [0.0, 0.0]
+
+
+def test_weights_are_zero_without_a_plate_thickness():
+    assert pore_conductance_weights([PORE_AREA], 0.0) == [0.0]
+
+
+# --------------------------------------------------------------------------- #
+# Per-pore contribution shares
+# --------------------------------------------------------------------------- #
+def test_uncorrected_shares_reduce_to_area_squared():
+    """lp cancels in the ratio, so the share is a**2 / sum(a**2)."""
+    areas = [1.0, 2.0, 3.0]
+    got = pore_contribution_fractions(areas, LP)
+    denom = sum(a * a for a in areas)
+    assert got == pytest.approx([a * a / denom for a in areas], rel=1e-12)
+
+
+def test_uncorrected_shares_do_not_depend_on_lp():
+    areas = [1.0, 2.0, 3.0]
+    assert (pore_contribution_fractions(areas, 0.2)
+            == pytest.approx(pore_contribution_fractions(areas, 9.0)))
+
+
+def test_corrected_shares_do_depend_on_lp():
+    """With the entrance term lp no longer cancels, so it must be supplied."""
+    areas = [1.0, 2.0, 3.0]
+    a = pore_contribution_fractions(areas, 0.2, entrance_correction=True)
+    b = pore_contribution_fractions(areas, 9.0, entrance_correction=True)
+    assert a != pytest.approx(b)
+
+
+def test_corrected_shares_flatten_the_distribution():
+    """The entrance term penalises big pores more, so the largest share falls."""
+    areas = [1.0, 2.0, 3.0]
+    plain = pore_contribution_fractions(areas, LP)
+    corr = pore_contribution_fractions(areas, LP, entrance_correction=True)
+    assert corr[-1] < plain[-1]
+
+
+def test_shares_sum_to_one():
+    assert sum(pore_contribution_fractions([0.4, 1.1, 2.7, 5.0], LP)) == pytest.approx(1.0)
+
+
+def test_shares_are_empty_or_zero_at_the_edges():
+    assert pore_contribution_fractions([], LP) == []
+    assert pore_contribution_fractions([0.0, 0.0], LP) == [0.0, 0.0]
+
+
+# --------------------------------------------------------------------------- #
+# Count-percentile banding
+# --------------------------------------------------------------------------- #
+def test_bands_split_by_pore_count_not_by_conductance():
+    """20 pores, 15/60/25 -> 3 in the top band regardless of what they carry."""
+    fracs = [1.0 / 20] * 20
+    bands, shares = contribution_bands(fracs, 15.0, 60.0)
+    assert bands.count(1) == 3
+    assert bands.count(2) == 12
+    assert bands.count(3) == 5
+    assert sum(shares) == pytest.approx(1.0)
+
+
+def test_bands_rank_by_contribution():
+    bands, _ = contribution_bands([0.01, 0.5, 0.04, 0.3, 0.15], 20.0, 60.0)
+    assert bands[1] == 1                     # the 0.5 pore is the top band
+    assert bands[0] == 3                     # the 0.01 pore is the bottom band
+
+
+def test_band_shares_follow_the_assignment():
+    fracs = [0.5, 0.3, 0.15, 0.04, 0.01]
+    bands, shares = contribution_bands(fracs, 20.0, 60.0)
+    for b in (1, 2, 3):
+        expected = sum(f for f, x in zip(fracs, bands) if x == b)
+        assert shares[b - 1] == pytest.approx(expected)
+
+
+def test_bands_handle_no_pores():
+    assert contribution_bands([]) == ([], [0.0, 0.0, 0.0])
+
+
+def test_top_band_always_holds_at_least_one_pore():
+    """Rounding must not leave the top band empty on a small plate."""
+    bands, _ = contribution_bands([0.6, 0.4], 15.0, 60.0)
+    assert bands.count(1) == 1
