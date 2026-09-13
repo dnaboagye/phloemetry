@@ -169,3 +169,104 @@ def test_bundled_model_card_declares_its_training_scale():
     for c in cards:
         v = json.load(open(c)).get("train_um_per_px")
         assert v and 0.01 < v < 0.1
+
+
+# --------------------------------------------------------------------------- #
+# Tube choice and the companion region model
+# --------------------------------------------------------------------------- #
+def _blob(shape, cx, cy, r):
+    import numpy as np
+    yy, xx = np.mgrid[0:shape[0], 0:shape[1]]
+    return (xx - cx) ** 2 + (yy - cy) ** 2 <= r * r
+
+
+def test_choose_tube_prefers_a_closed_wall_cell_that_holds_the_learned_plate(monkeypatch):
+    import numpy as np
+    from phloemetry.core import segmentation
+    from phloemetry.core.schema import AnalysisParams, Calibration, CalibrationSource
+    from phloemetry.core.strategy import ModelStrategy
+    shape = (300, 300)
+    wall_cell = _blob(shape, 150, 150, 120)
+    monkeypatch.setattr(segmentation, "find_tube_cell_ex", lambda *a, **k: (wall_cell, "wall_cell"))
+    plate = _blob(shape, 150, 150, 60)
+    learned_tube = _blob(shape, 150, 150, 80)           # under-sized learned tube
+    cal = Calibration(um_per_px_x=0.05, um_per_px_y=0.05, source=CalibrationSource.MANUAL_ENTRY)
+    out = ModelStrategy.choose_tube(np.zeros(shape, np.uint8), learned_tube, plate, plate, cal, AnalysisParams())
+    assert out.sum() == wall_cell.sum()
+
+
+def test_choose_tube_rejects_a_wall_cell_that_misses_the_plate(monkeypatch):
+    """A neighbouring cell also reads as a closed wall cell; it must not win."""
+    import numpy as np
+    from phloemetry.core import segmentation
+    from phloemetry.core.schema import AnalysisParams, Calibration, CalibrationSource
+    from phloemetry.core.strategy import ModelStrategy
+    shape = (300, 300)
+    wrong_cell = _blob(shape, 60, 60, 50)
+    monkeypatch.setattr(segmentation, "find_tube_cell_ex", lambda *a, **k: (wrong_cell, "wall_cell"))
+    plate = _blob(shape, 200, 200, 40)
+    learned_tube = _blob(shape, 200, 200, 70)
+    cal = Calibration(um_per_px_x=0.05, um_per_px_y=0.05, source=CalibrationSource.MANUAL_ENTRY)
+    out = ModelStrategy.choose_tube(np.zeros(shape, np.uint8), learned_tube, plate, plate, cal, AnalysisParams())
+    # Falls through to the hull of the learned tube (+plate), which is convex
+    # and at least as large as the learned tube.
+    assert out.sum() >= learned_tube.sum() and (out & wrong_cell).sum() < 0.05 * wrong_cell.sum()
+
+
+def test_choose_tube_hulls_the_learned_tube_when_no_wall_cell(monkeypatch):
+    import numpy as np
+    import cv2
+    from phloemetry.core import segmentation
+    from phloemetry.core.schema import AnalysisParams, Calibration, CalibrationSource
+    from phloemetry.core.strategy import ModelStrategy
+    shape = (300, 300)
+    monkeypatch.setattr(segmentation, "find_tube_cell_ex", lambda *a, **k: (_blob(shape, 150, 150, 30), "field_hull"))
+    # A ragged learned tube: a disc with a bite out of it.
+    learned_tube = _blob(shape, 150, 150, 90) & ~_blob(shape, 230, 150, 50)
+    plate = _blob(shape, 150, 150, 50)
+    cal = Calibration(um_per_px_x=0.05, um_per_px_y=0.05, source=CalibrationSource.MANUAL_ENTRY)
+    out = ModelStrategy.choose_tube(np.zeros(shape, np.uint8), learned_tube, plate, plate, cal, AnalysisParams())
+    cnts, _ = cv2.findContours(out.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    c = max(cnts, key=cv2.contourArea)
+    assert cv2.contourArea(c) / cv2.contourArea(cv2.convexHull(c)) > 0.98      # convex
+    assert out.sum() > learned_tube.sum()                                       # the bite is filled
+
+
+def test_default_region_model_lends_v21_to_v1_and_nothing_to_itself():
+    from phloemetry.core.strategy import default_region_model
+    from phloemetry.paths import bundled_models
+    names = {m["name"]: m["path"] for m in bundled_models()}
+    assert "Desmond_unet_v1" in names and "Desmond_unet_v2.1" in names
+    assert default_region_model(names["Desmond_unet_v1"]).endswith("Desmond_unet_v2.1/model.onnx")
+    assert default_region_model(names["Desmond_unet_v2.1"]) is None
+
+
+def test_pore_only_model_skips_the_oversplit_merge_but_multichannel_keeps_it(monkeypatch):
+    """Per-model switch: v1's rejoin was net-negative on the reviewed pores."""
+    import numpy as np
+    from phloemetry.core import pores as pore_ops
+    from phloemetry.core.schema import AnalysisParams, Calibration, CalibrationSource
+    from phloemetry.core.strategy import ModelStrategy
+    seen = []
+    real = pore_ops.pores_from_probability
+    def spy(prob, region, cal, params):
+        seen.append(params.merge_oversplit); return real(prob, region, cal, params)
+    monkeypatch.setattr(pore_ops, "pores_from_probability", spy)
+    shape = (200, 200)
+    yy, xx = np.mgrid[0:200, 0:200]
+    disc = ((xx - 100) ** 2 + (yy - 100) ** 2 <= 60 ** 2).astype(np.float32)
+    class One:
+        n_channels = 1
+        def predict(self, g): return disc
+    class Three:
+        n_channels = 3
+        def predict_all(self, g): return np.stack([disc, disc, disc])
+    cal = Calibration(um_per_px_x=0.05, um_per_px_y=0.05, source=CalibrationSource.MANUAL_ENTRY)
+    gray = np.full(shape, 120, np.uint8)
+    # v1 as shipped: pore-only primary with the multi-region model as its
+    # companion for plate and tube (a flat synthetic image gives the classical
+    # fallback no tube to find, so the companion is also what lets the pore
+    # step run at all).
+    ModelStrategy(predictor=One(), region_predictor=Three()).detect(gray, cal, AnalysisParams())
+    ModelStrategy(predictor=Three()).detect(gray, cal, AnalysisParams())
+    assert seen == [False, True]

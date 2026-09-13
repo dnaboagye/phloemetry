@@ -133,6 +133,14 @@ What v2.1 cannot do is reconstruct: every plate label it learned from traces the
 through the overhang or cut, as a separate polygon; see the changelog for the
 proposed `intact_polygon` / `plate_intact` channel.
 
+## v1 with v2.1's regions
+
+`get_strategy` pairs a pore-only model with the bundled multi-region model: v1
+detects the pores, v2.1 supplies the plate and tube channels, and the tube is
+chosen by the wall-cell-else-hull rule in `docs/ALGORITHMS.md` §7.7. This is
+what removes the "analyze with v1, then redraw the tube by hand" step. Choose
+v2.1 directly when its own pores are wanted.
+
 ## Inference at the training scale
 
 A convolutional network's receptive field is fixed in **pixels**, but a

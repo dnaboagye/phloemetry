@@ -264,6 +264,22 @@ def find_tube_cell(gray: np.ndarray, cluster_pore_mask: np.ndarray,
                    cal: Calibration, params: SegmentationParams) -> np.ndarray | None:
     """Return a **complete** (convex) sieve-tube mask enclosing the pore field.
 
+    See :func:`find_tube_cell_ex` for the same result with the route reported.
+    """
+    return find_tube_cell_ex(gray, cluster_pore_mask, cal, params)[0]
+
+
+def find_tube_cell_ex(gray: np.ndarray, cluster_pore_mask: np.ndarray,
+                      cal: Calibration, params: SegmentationParams
+                      ) -> tuple[np.ndarray | None, str | None]:
+    """Like :func:`find_tube_cell`, also returning how the tube was found.
+
+    The route matters to callers that have a learned tube to fall back on:
+    ``"wall_cell"`` means a closed bright-wall cell enclosed the anchor mask,
+    which on the reviewed set is right whenever it fires (IoU 0.81 to 1.00);
+    ``"field_hull"`` means the pore field's hull scaled up 25%, which is the
+    route that under-sizes the tube by half. ``None`` means no anchor at all.
+
     Sieve tubes image as complete ovals/polygons (never arcs), so the result is
     always a filled convex shape, clamped to plausible tube sizes:
 
@@ -275,7 +291,7 @@ def find_tube_cell(gray: np.ndarray, cluster_pore_mask: np.ndarray,
        complete, correctly-sized starting outline the user can refine.
     """
     if not cluster_pore_mask.any():
-        return None
+        return None, None
 
     lo_px, hi_px = (a / cal.area_um2_per_px2 for a in params.tube_area_bounds_um2()) \
         if cal.area_um2_per_px2 > 0 else (0.0, float("inf"))
@@ -297,7 +313,7 @@ def find_tube_cell(gray: np.ndarray, cluster_pore_mask: np.ndarray,
             and best_overlap >= 0.5 * cluster_area):
         hull = convex_hull_mask(ndi.binary_fill_holes(best_mask))
         if lo_px <= hull.sum() <= hi_px:
-            return hull
+            return hull, "wall_cell"
 
     # Fallback: the plate fills most of the tube, so the tube is the pore field's
     # convex hull expanded modestly to the cell wall, clamped to plausible size.
@@ -305,4 +321,4 @@ def find_tube_cell(gray: np.ndarray, cluster_pore_mask: np.ndarray,
     field_area = max(1.0, float(field_hull.sum()))
     target = min(max(field_area * 1.25, lo_px), hi_px) if hi_px > lo_px else field_area * 1.25
     factor = max(1.0, (target / field_area) ** 0.5)
-    return _scaled_hull(field_hull, factor)
+    return _scaled_hull(field_hull, factor), "field_hull"

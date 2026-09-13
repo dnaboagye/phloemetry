@@ -136,11 +136,75 @@ class ModelStrategy(DetectionStrategy):
     RESAMPLE_TRIGGER = 1.5
     MIN_SIDE_PX = 64
 
+    #: A closed wall cell is taken over the learned tube only if it holds at
+    #: least this share of the learned plate; a wrong neighbouring cell fails it.
+    WALL_CELL_MIN_PLATE_SHARE = 0.8
+
     def __init__(self, model_name: Optional[str] = None, predictor=None,
-                 train_um_per_px: Optional[float] = None):
+                 train_um_per_px: Optional[float] = None,
+                 region_model: Optional[str] = None, region_predictor=None):
         self.model_name = model_name
         self._predictor = predictor
         self._train_um_per_px = train_um_per_px
+        # A second, multi-region model that supplies the plate and tube channels
+        # when the primary model is pore-only (v1). v1 is the better pore
+        # detector; the classical tube it fell back on under-sized the tube by
+        # half on the reviewed set, so it now borrows the learned regions.
+        self.region_model = region_model
+        self._region_predictor = region_predictor
+
+    def _get_region_predictor(self):
+        if self._region_predictor is not None:
+            return self._region_predictor
+        if not self.region_model:
+            return None
+        from ..ml.predictor import OnnxPredictor
+        rp = OnnxPredictor(self.region_model)
+        self._region_predictor = rp if getattr(rp, "n_channels", 1) >= 3 else None
+        return self._region_predictor
+
+    def _region_training_scale(self) -> Optional[float]:
+        if not self.region_model:
+            return None
+        card = Path(self.region_model).with_name("model_card.json")
+        try:
+            v = json.loads(card.read_text(encoding="utf-8")).get("train_um_per_px")
+            return float(v) if v else None
+        except (OSError, ValueError, TypeError):
+            return None
+
+    @staticmethod
+    def choose_tube(pre: np.ndarray, learned_tube: Optional[np.ndarray],
+                    learned_plate: Optional[np.ndarray], pore_mask: np.ndarray,
+                    cal: Calibration, params: AnalysisParams) -> Optional[np.ndarray]:
+        """Pick the sieve tube from the evidence available.
+
+        Measured on 24 reviewed plates: the classical closed-wall-cell route is
+        right whenever it fires (IoU 0.81 to 1.00) but fires on a quarter of
+        images and otherwise falls back to a half-size pore-field hull (median
+        area 0.55x); the raw learned tube is poor (median IoU 0.35) but its
+        convex hull is the best single learned variant (0.66, better than
+        classical on 18 of 24). So: a closed wall cell that contains the learned
+        plate wins; otherwise the convex hull of the learned tube and plate;
+        otherwise whatever the classical path gives. Sieve tubes image as
+        convex outlines, so the hull is the right regulariser, and a
+        morphological opening was tried and rejected (it destroyed thin masks).
+        """
+        anchor = learned_plate if (learned_plate is not None and learned_plate.any()) else pore_mask
+        wall, route = segmentation.find_tube_cell_ex(pre, anchor, cal, params.segmentation)
+        if (route == "wall_cell" and wall is not None and learned_plate is not None
+                and learned_plate.any()
+                and (wall & learned_plate).sum() >= ModelStrategy.WALL_CELL_MIN_PLATE_SHARE
+                * learned_plate.sum()):
+            return wall
+        if learned_tube is not None and learned_tube.any():
+            union = learned_tube.copy()
+            if learned_plate is not None and learned_plate.any():
+                union |= learned_plate
+            hull = segmentation.convex_hull_mask(union)
+            if hull.any():
+                return hull
+        return wall
 
     def training_scale(self) -> Optional[float]:
         """The pixel size (um/px) the model was trained at, or None if unknown.
@@ -213,6 +277,22 @@ class ModelStrategy(DetectionStrategy):
         else:
             pore_prob = predictor.predict(run_img)
             plate_prob = tube_prob = None
+            region = self._get_region_predictor()
+            if region is not None:
+                # Companion model for the regions, run at its own training scale.
+                rs = self._region_training_scale()
+                rf = (cal.um_per_px_x / rs) if (rs and cal and cal.um_per_px_x) else 1.0
+                if rf < 1.0 / self.RESAMPLE_TRIGGER:
+                    rimg = cv2.resize(gray_roi, (max(self.MIN_SIDE_PX, int(round(w * rf))),
+                                                 max(self.MIN_SIDE_PX, int(round(h * rf)))),
+                                      interpolation=cv2.INTER_AREA)
+                else:
+                    rimg = gray_roi
+                rch = region.predict_all(rimg)
+                plate_prob, tube_prob = rch[1], rch[2]
+                if rimg is not gray_roi:
+                    plate_prob = cv2.resize(plate_prob, (w, h), interpolation=cv2.INTER_LINEAR)
+                    tube_prob = cv2.resize(tube_prob, (w, h), interpolation=cv2.INTER_LINEAR)
 
         if run_img is not gray_roi:
             # Back to full resolution so every downstream mask matches the image.
@@ -222,22 +302,32 @@ class ModelStrategy(DetectionStrategy):
             plate_prob = up(plate_prob) if plate_prob is not None else None
             tube_prob = up(tube_prob) if tube_prob is not None else None
 
-        # --- Tube: learned channel first, classical clustering as fallback ---
+        # --- Tube: closed wall cell around the learned plate, else the hull of
+        # the learned tube, else the classical clustering path (see choose_tube).
         report(50, "Finding sieve tube")
-        tube_mask = None
+        learned_tube = learned_plate = None
         if tube_prob is not None:
-            tube_mask = segmentation.clean_region_mask(tube_prob >= 0.5, cal, min_area_um2=8.0)
-        if tube_mask is None or not tube_mask.any():
-            barrier = segmentation.thick_walls(pre, cal, min_thickness_um=1.0)
-            cluster = segmentation.largest_pore_cluster(
-                pore_prob >= 0.5, cal, bridge_um=1.5, barrier=barrier)
-            tube_mask = segmentation.find_tube_cell(pre, cluster, cal, params.segmentation)
+            learned_tube = segmentation.clean_region_mask(tube_prob >= 0.5, cal, min_area_um2=8.0)
+        if plate_prob is not None:
+            learned_plate = segmentation.clean_region_mask(plate_prob >= 0.5, cal, min_area_um2=4.0)
+        barrier = segmentation.thick_walls(pre, cal, min_thickness_um=1.0)
+        cluster = segmentation.largest_pore_cluster(
+            pore_prob >= 0.5, cal, bridge_um=1.5, barrier=barrier)
+        tube_mask = self.choose_tube(pre, learned_tube, learned_plate, cluster, cal, params)
         if tube_mask is None or not tube_mask.any():
             return DetectionOutput(plates=[], tubes=[], preprocessed=pre)
 
         # --- Pores inside the tube (learned pore evidence) ---
         report(72, "Segmenting pores")
-        pore_labels = pore_ops.pores_from_probability(pore_prob, tube_mask, cal, params.pores)
+        pore_params = params.pores
+        if n_ch < 3 and getattr(pore_params, "merge_oversplit", True):
+            # Pore-only models (v1) get no over-split rejoin. Measured on 4,019
+            # reviewed pores: v1's masks fuse real neighbours across thin walls,
+            # so its watershed cuts are mostly right (31 over-splits in total) and
+            # the rejoin rule undid 42 correct splits for 19 fixes. Multi-channel
+            # models (v2.1: 248 fixes for 24) and the classical path keep it.
+            pore_params = pore_params.model_copy(update={"merge_oversplit": False})
+        pore_labels = pore_ops.pores_from_probability(pore_prob, tube_mask, cal, pore_params)
 
         # --- Plate: learned channel (clipped to tube) first, hull of pores fallback ---
         plate_mask = None
@@ -255,7 +345,28 @@ class ModelStrategy(DetectionStrategy):
         return DetectionOutput(plates=[det], tubes=[tube_mask], preprocessed=pre)
 
 
+def default_region_model(primary: Optional[str]) -> Optional[str]:
+    """The bundled multi-region model to lend plate/tube channels to a pore-only model."""
+    try:
+        from ..paths import bundled_models
+    except Exception:                       # noqa: BLE001
+        return None
+    prim = str(Path(primary).resolve()) if primary else None
+    for m in bundled_models():
+        if prim and str(Path(m["path"]).resolve()) == prim:
+            continue
+        card = Path(m["path"]).with_name("model_card.json")
+        try:
+            chans = json.loads(card.read_text(encoding="utf-8")).get("output_channels") or []
+        except (OSError, ValueError):
+            chans = []
+        if len(chans) >= 3:
+            return m["path"]
+    return None
+
+
 def get_strategy(params: AnalysisParams) -> DetectionStrategy:
     if params.strategy == DetectionStrategyName.MODEL:
-        return ModelStrategy(params.model_name)
+        return ModelStrategy(params.model_name,
+                             region_model=default_region_model(params.model_name))
     return ClassicalStrategy()

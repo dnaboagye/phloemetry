@@ -270,3 +270,46 @@ def test_refused_reconstruction_has_no_outline_to_draw():
     res = _reconstruct(cut, pores_inside(PORES, cut))
     assert not res.ok
     assert res.reconstructed_polygon == []
+
+
+# --------------------------------------------------------------------------- #
+# Reviewer overrides: a drawn intact outline, and "this plate is cut away"
+# --------------------------------------------------------------------------- #
+def test_drawn_intact_outline_reconstructs_without_gates():
+    """Half the plate gone: the estimator refuses, the drawn outline does not."""
+    from phloemetry.core.reconstruct import reconstruct_from_intact
+    cut = occlude_polygon(PLATE, 0.50, 0.0)
+    kept = pores_inside(PORES, cut)
+    assert not _reconstruct(cut, kept).ok
+    res = reconstruct_from_intact(cut, PLATE, TUBE, kept, SHAPE, UM_PER_PX,
+                                  element_length_um=269.0, plate_thickness_um=1.0)
+    assert res.ok
+    assert 0.45 < res.visible_fraction < 0.55
+    assert res.reconstructed_area_um2 == pytest.approx(_poly_area(PLATE) * UM_PER_PX ** 2, rel=0.05)
+    truth = conductivity_from_plate_term(
+        sum(pore_conductance_weights([p.area_um2 for p in PORES], 1.0)),
+        _poly_area(PLATE) * UM_PER_PX ** 2, 269.0)
+    assert res.k_reconstructed_um2 == pytest.approx(truth, rel=0.15)
+    assert len(res.reconstructed_polygon) >= 3
+
+
+def test_drawn_intact_outline_is_clipped_to_the_tube_and_never_smaller_than_the_plate():
+    from phloemetry.core.reconstruct import reconstruct_from_intact
+    huge = _circle(*CENTRE, 400)                       # far outside the tube
+    res = reconstruct_from_intact(PLATE, huge, TUBE, PORES, SHAPE, UM_PER_PX,
+                                  element_length_um=269.0, plate_thickness_um=1.0)
+    assert res.reconstructed_area_um2 <= _poly_area(TUBE) * UM_PER_PX ** 2 * 1.02
+    tiny = _circle(*CENTRE, 10)
+    res = reconstruct_from_intact(PLATE, tiny, TUBE, PORES, SHAPE, UM_PER_PX,
+                                  element_length_um=269.0, plate_thickness_um=1.0)
+    assert res.visible_fraction == pytest.approx(1.0, abs=0.02)
+
+
+def test_marking_the_plate_cut_away_relaxes_the_floor():
+    """30% gone sits under the 0.75 visible floor; the reviewer's flag lifts it."""
+    cut = occlude_polygon(PLATE, 0.30, 0.0)
+    kept = pores_inside(PORES, cut)
+    assert not _reconstruct(cut, kept).ok
+    forced = _reconstruct(cut, kept, force_partial=True)
+    assert forced.ok
+    assert any("low-confidence" in w for w in forced.warnings)

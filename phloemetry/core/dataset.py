@@ -69,6 +69,17 @@ def rasterize_result(result: ImageAnalysisResult, *, include_excluded: bool = Fa
     for pl in result.plates:
         if len(pl.polygon) >= 3:
             cv2.fillPoly(plate, [_poly_to_int(pl.polygon)], 255)
+    # The reviewer-traced intact plate, where one was drawn. This is the label a
+    # reconstruction model needs and the visible-plate label cannot supply. Left
+    # empty (all zero) on images without one, and reported so a trainer can
+    # restrict that channel to labelled images.
+    plate_intact = np.zeros((h, w), dtype=np.uint8)
+    has_intact = False
+    for pl in result.plates:
+        ip = getattr(pl, "intact_polygon", None) or []
+        if len(ip) >= 3:
+            cv2.fillPoly(plate_intact, [_poly_to_int(ip)], 255)
+            has_intact = True
 
     label = 1
     for pore in result.pores:
@@ -80,7 +91,8 @@ def rasterize_result(result: ImageAnalysisResult, *, include_excluded: bool = Fa
 
     pores_binary = ((pores_instance > 0).astype(np.uint8)) * 255
     return {"pores_instance": pores_instance, "pores_binary": pores_binary,
-            "plate": plate, "tube": tube}
+            "plate": plate, "tube": tube,
+            "plate_intact": plate_intact, "has_intact": has_intact}
 
 
 def dataset_stats(results: list[ImageAnalysisResult], *, include_excluded: bool = False) -> dict:
@@ -159,6 +171,7 @@ def export_training_dataset(
     warnings: list[str] = []
     names: dict[int, str] = {}
     n_resampled = 0
+    intact_labelled: list[str] = []
     for i, r in enumerate(results):
         stem = Path(r.image_path).stem
         src = Path(r.image_path)
@@ -173,7 +186,7 @@ def export_training_dataset(
         if resample:
             nw = max(8, int(round(r.image_width * factor)))
             nh = max(8, int(round(r.image_height * factor)))
-            for k in ("pores_instance", "pores_binary", "plate", "tube"):
+            for k in ("pores_instance", "pores_binary", "plate", "tube", "plate_intact"):
                 masks[k] = cv2.resize(masks[k], (nw, nh), interpolation=cv2.INTER_NEAREST)
             n_resampled += 1
 
@@ -181,6 +194,9 @@ def export_training_dataset(
         _write_png(out / "masks" / "pores_binary" / f"{stem}.png", masks["pores_binary"])
         _write_png(out / "masks" / "plate" / f"{stem}.png", masks["plate"])
         _write_png(out / "masks" / "tube" / f"{stem}.png", masks["tube"])
+        if masks.get("has_intact"):
+            _write_png(out / "masks" / "plate_intact" / f"{stem}.png", masks["plate_intact"])
+            intact_labelled.append(stem)
 
         name = src.name
         if copy_images:
@@ -214,6 +230,7 @@ def export_training_dataset(
     # Carried into the model card by the trainer, and read back at inference.
     stats["train_um_per_px"] = target_um_per_px
     stats["n_resampled"] = n_resampled
+    stats["intact_labelled"] = intact_labelled
     (out / "dataset_stats.json").write_text(json.dumps(stats, indent=2), encoding="utf-8")
 
     (out / "README.md").write_text(_DATASET_README, encoding="utf-8")

@@ -148,6 +148,10 @@ class PoreParams(_Tolerant):
                     "× the typical (median) pore area. Higher = less splitting.")
     exclude_edge: bool = True
     min_solidity: float = Field(default=0.5, ge=0.0, le=1.0)
+    # Rejoin adjacent labels that a watershed cut from one pore (convex union,
+    # no waist). See pores.merge_oversplit_labels.
+    merge_oversplit: bool = Field(default=True,
+        description="Rejoin watershed over-splits: adjacent fragments whose union is convex with no waist.")
     watershed: bool = Field(default=True,
         description="Split touching/merged pores by distance-transform watershed.")
     close_um: float = Field(default=0.05, ge=0.0,
@@ -300,6 +304,10 @@ class PlateReconstructionRecord(BaseModel):
     """
 
     ok: bool = False
+    # "estimated": the tube-inset estimator. "drawn": the reviewer traced the
+    # intact outline, so the geometry is theirs and only the missing pore
+    # conductance is estimated.
+    source: str = "estimated"
     reconstructed_area_um2: Optional[float] = None
     visible_fraction: Optional[float] = None
     inset_um: Optional[float] = None
@@ -347,6 +355,15 @@ class PlateMeasurement(BaseModel):
     tube_id: Optional[int] = None        # parent sieve tube, if attributed
     pore_ids: list[int] = Field(default_factory=list)
     stats: PoreStats = Field(default_factory=PoreStats)
+    # Reviewer's judgement that the plate is cut through or occluded. Relaxes
+    # the reconstruction gates, which cannot tell a large cutaway from a small
+    # plate in an oblique tube on geometry alone.
+    partial: bool = False
+    # The plate as the reviewer judges it would be without the cut or overhang,
+    # traced through the missing region. Never a measurement: it drives the
+    # reconstruction estimate and is exported as the ``plate_intact`` training
+    # label. The measured ``polygon`` stays the visible plate.
+    intact_polygon: Polygon = Field(default_factory=list)
     # Sieve tube–specific conductivity k (µm²), per Mullendore et al. 2010.
     # None when the user has not supplied sieve element length / plate thickness.
     conductivity_k_um2: Optional[float] = None

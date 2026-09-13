@@ -380,6 +380,29 @@ measurement".
 > non-spanning examples. Re-run the sweep on a new species rather than assuming
 > they carry over.
 
+**Reviewer overrides.** Geometry alone cannot tell a large cutaway from a small
+plate sitting in an obliquely sectioned tube: from a partial plate the two are the
+same picture, and the coverage gate refuses both. That judgement is the
+reviewer's, and two tools supply it:
+
+- **Plate is cut away or occluded** (ribbon toggle) sets `partial` on the plate.
+  The spanning and coverage gates are skipped and the visible-fraction floor
+  drops to 0.25. The estimate is flagged low-confidence in its notes, because
+  the geometric estimator past the validated range was never checked.
+- **Trace intact plate** (ribbon tool) records `intact_polygon`: the plate as
+  the reviewer judges it would be without the cut or overhang, traced through
+  the missing region. The geometry is then theirs, not estimated: the intact
+  plate is that outline (clipped to the tube, never smaller than the visible
+  plate), the visible fraction is visible ÷ intact, and only the conductance
+  of the pores that could not be imaged is estimated, with the same radial
+  model. Exports carry `reconstruction_source = drawn`.
+
+The measured plate polygon is never touched by either. The intact outline is
+also written to training exports as `masks/plate_intact/`, which is the label a
+reconstruction model needs and that the visible-plate label cannot supply:
+every plate outline reviewed so far traces the visible sieve area, so a model
+trained on them learns the visible plate, not the intact one.
+
 ### 7.4 Angled plate correction
 
 Optional, off by default, available only when k is being computed. Implemented in
@@ -511,6 +534,93 @@ Re-detection uses the same strategy as the analysis, so adjusting a region while
 the model strategy is selected keeps using the model. Filtering the existing pores
 by containment is not enough: it leaves the pores inside unchanged and can never
 find pores in a region the previous boundary excluded.
+
+## 7.6a Rejoining over-split pores
+
+Every detector separates touching pores with a watershed, and a watershed will
+also cut one pore in two when its seed picker places two maxima in it. On a
+reviewed PTRC plate the pairs a reviewer flagged as one pore (45/52, 53/58,
+79/84, 99/105, 111/115) share a signature: the union of the two fragments is
+still convex (solidity 0.97 to 0.99) and there is no waist between them (the
+narrowest width along the line joining their centroids is 85 to 91% of the
+pore's own diameter). Genuinely separate pores that touch on the same plate
+pinch to a waist of 24 to 39% and their union has solidity 0.78 to 0.88.
+
+`merge_oversplit_labels` therefore rejoins adjacent labels whose union has
+solidity ≥ 0.95 **and** a neck ≥ 75% of the smaller fragment's diameter,
+iterating until nothing more qualifies. It runs inside `filter_pores`, so the
+classical, v1 and v2 paths all pass through it; `PoreParams.merge_oversplit`
+switches it off.
+
+**Validated, not tuned on that plate.** Scored on the same detections against
+4,019 reviewed pores across PTRC and Test Folder A (a GT pore holding two or
+more detection centroids is an over-split; a detection holding two or more GT
+centroids is a false merge):
+
+| Classical | GT pores over-split | extra detections | false merges | matched 1:1 |
+|-----------|--------------------:|-----------------:|-------------:|------------:|
+| before    | 125 | 158 | 135 | 1538 |
+| after     | 81  | 105 | 139 | 1590 |
+
+For the learned detectors the geometry test alone is **not** enough: their
+blobs fuse across thin walls, so two real neighbours look exactly like one
+split pore (on v1 it rejoined 17 over-splits and created 31 false merges). The
+raw image's brightness along the cut does not separate the cases either
+(measured; the distributions overlap). What does is the model's own pore
+probability along the cut: a real wall dips it, a spurious cut through one pore
+does not. Calibrated against the reviewed pores, the model's probability along the cut
+does not separate the cases either: for v2.1 the median is 0.95 on both a
+spurious cut and a real wall. So `MERGE_MIN_BOUNDARY_EVIDENCE` (0.5) is only a
+sanity floor, and the decision is per model: the rule runs for multi-channel
+models, where it is strongly favourable, and is skipped for pore-only models.
+
+| v2.1 | GT pores over-split | extra detections | false merges | matched 1:1 |
+|------|--------------------:|-----------------:|-------------:|------------:|
+| before | 655 | 851 | 213 | 2666 |
+| after  | 420 | 594 | 243 | 2871 |
+
+| v1 (rule skipped) | 31 | 32 | 134 | 3540 |
+|---|---:|---:|---:|---:|
+
+## 7.7 Finding the sieve tube
+
+Measured on the 24 reviewed PTRC plates (tube IoU against the reviewed
+outline), no single source was reliable:
+
+| Source | Median IoU | Plates < 0.5 | Median area ÷ true |
+|--------|-----------:|-------------:|-------------------:|
+| Classical (`find_tube_cell`) | 0.465 | 12 | 0.55 |
+| Learned tube, raw (v2.1) | 0.354 | — | 0.84 |
+| Learned tube, convex hull | 0.622 | 5 | 0.84 |
+| **Wall cell if it holds the learned plate, else learned hull** | **0.706** | **3** | 0.86 |
+
+Classical is bimodal. Its first route, a closed bright-wall cell around the pore
+field, is right whenever it fires (0.81 to 1.00) but fires on a quarter of
+images; otherwise it scales the pore field's hull up 25%, which under-sizes the
+tube by half. The learned tube has the extent but not the shape: its raw mask
+leaks and frays, and a morphological opening was tried and rejected because it
+destroys thin masks. Sieve tubes image as convex outlines, so the convex hull is
+the right regulariser for it.
+
+`ModelStrategy.choose_tube` therefore takes a closed wall cell when one is found
+*and it contains at least 80% of the learned plate* (anchoring the search on the
+learned plate, rather than the classical pore cluster, is what fixes the plates
+where classical grabbed a neighbouring cell: `Overhead_8` goes from 0.00 to
+1.00); otherwise the convex hull of the learned tube and plate together;
+otherwise whatever the classical path returns. Requiring the wall cell to also
+match the hull's size was tried and rejected: it discards exactly the correct
+cells that differ most from the learned extent.
+
+**v1 borrows the regions.** Desmond_unet_v1 is the better pore detector but is
+pore-only, and the classical tube it fell back on is the under-sized one above.
+A pore-only model now runs the bundled multi-region model as a companion for
+its plate and tube channels (`default_region_model`), so v1's pores come with
+v2.1's outlines and the same tube choice. Each model is run at its own training
+scale.
+
+One known failure the rule cannot repair: on `1m_1001` v2.1 misfires entirely
+(its plate and tube land on the wrong cell), and every learned variant scores 0
+where classical scored 0.51.
 
 ## 8. Reproducibility
 

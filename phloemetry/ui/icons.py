@@ -395,7 +395,7 @@ _PAINTERS = {
     # regions
     "polygon": _polygon, "ellipse": _ellipse, "lasso": _lasso,
     "freehand": _freehand,
-    "tube_adj": _tube_adj, "plate_adj": _plate_adj,
+    "tube_adj": _tube_adj, "plate_adj": _plate_adj, "intact_adj": _plate_adj,
     # measure
     "line": _line, "polyline": _polyline, "angle": _angle,
     # annotate

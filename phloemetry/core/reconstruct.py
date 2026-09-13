@@ -136,6 +136,9 @@ MAX_INSET_RATIO = 0.25
 # coverage inherits that separation: at the worst occlusion the floor allows, an
 # accurate case still reads 0.54 or more while a bad one reads at most 0.51.
 MIN_PLATE_TUBE_COVERAGE = 0.55
+# Visible-fraction floor once the reviewer has declared the plate cut away.
+# Below this even a declared cutaway is too little to model from.
+FORCED_MIN_VISIBLE_FRACTION = 0.25
 # Between the two, the plate may not span the tube and the estimate may be
 # inflated. Warned rather than refused: on complete plates this flags 8 of 8 bad
 # cases and none of the 19 good ones.
@@ -341,14 +344,32 @@ def reconstruct_plate(
     min_visible_fraction: float = MIN_VISIBLE_FRACTION,
     min_plate_tube_coverage: float = MIN_PLATE_TUBE_COVERAGE,
     n_bands: int = N_RADIAL,
+    force_partial: bool = False,
 ) -> PlateReconstruction:
     """Estimate the intact plate area, missing pore conductance, and k.
 
     ``pores`` should be the *included* pores of this plate, the same set behind
     porosity and the measured k. Everything is reported; nothing is substituted
     for a measurement.
+
+    ``force_partial`` is the reviewer saying "this plate is cut away". The
+    coverage and uniformity gates exist because geometry alone cannot tell a
+    large cutaway from a small plate sitting in an obliquely sectioned tube;
+    that judgement is exactly what the reviewer supplies, so the gates are
+    skipped and the visible-fraction floor drops to
+    :data:`FORCED_MIN_VISIBLE_FRACTION`. The result is flagged low-confidence
+    in its notes, because the geometric estimate past the floor was never
+    validated.
     """
     warnings: list[str] = []
+    if force_partial:
+        min_plate_tube_coverage = 0.0
+        min_visible_fraction = min(min_visible_fraction, FORCED_MIN_VISIBLE_FRACTION)
+        warnings.append(
+            "Reviewer marked the plate as cut away: the spanning-plate checks were "
+            "skipped and the visible-fraction floor lowered. The estimate beyond the "
+            "validated range is low-confidence; tracing the intact outline gives a "
+            "better one.")
     px2_to_um2 = um_per_px * um_per_px
 
     plate_mask = _mask_from_poly(plate_polygon, image_shape)
@@ -589,3 +610,77 @@ def pores_inside(pores: Sequence[PoreMeasurement], poly) -> list[PoreMeasurement
         if cv2.pointPolygonTest(cnt, (float(x), float(y)), False) >= 0:
             out.append(p)
     return out
+
+
+def reconstruct_from_intact(
+    plate_polygon,
+    intact_polygon,
+    tube_polygon,
+    pores: Sequence[PoreMeasurement],
+    image_shape: tuple[int, int],
+    um_per_px: float,
+    *,
+    element_length_um: float = 0.0,
+    plate_thickness_um: float = 0.0,
+    entrance_correction: bool = False,
+    n_bands: int = N_RADIAL,
+) -> PlateReconstruction:
+    """Reconstruction from a reviewer-drawn intact outline.
+
+    The geometry is not estimated: the intact plate is what the reviewer traced
+    (clipped to the tube when one exists, and never smaller than the visible
+    plate). Only the conductance of the pores that could not be imaged is
+    estimated, with the same radial model the estimator uses. No spanning or
+    coverage gates apply, since the reviewer has answered that question.
+    """
+    warnings: list[str] = ["Intact outline drawn by the reviewer; plate geometry is theirs, "
+                           "missing pore conductance is estimated."]
+    px2_to_um2 = um_per_px * um_per_px
+    plate_mask = _mask_from_poly(plate_polygon, image_shape)
+    intact_mask = _mask_from_poly(intact_polygon, image_shape)
+    if len(tube_polygon or []) >= 3:
+        intact_mask = intact_mask & _mask_from_poly(tube_polygon, image_shape)
+    intact_mask = np.maximum(intact_mask, plate_mask)
+    obs_px = float(plate_mask.sum()); intact_px = float(intact_mask.sum())
+    obs_area = obs_px * px2_to_um2; intact_area = intact_px * px2_to_um2
+    weights = conductivity_ops.pore_conductance_weights(
+        [p.area_um2 for p in pores], plate_thickness_um, entrance_correction=entrance_correction)
+    obs_weight = float(sum(weights))
+    if obs_px <= 0 or intact_px <= 0:
+        return PlateReconstruction(
+            ok=False, observed_area_um2=obs_area, reconstructed_area_um2=float("nan"),
+            visible_fraction=float("nan"), inset_um=float("nan"), gap_uniformity=float("nan"),
+            plate_tube_coverage=float("nan"), observed_weight=obs_weight,
+            estimated_missing_weight=0.0, n_pores_observed=len(pores),
+            warnings=warnings + ["No plate or intact outline to work from."])
+    visible = obs_px / intact_px
+    M = cv2.moments(intact_mask, binaryImage=True)
+    centre = (M["m10"] / M["m00"], M["m01"] / M["m00"])
+    recon_poly = _mask_to_poly(intact_mask, simplify=True)
+    u_map = _normalised_radius_map(image_shape, centre, _radius_profile(_mask_to_poly(intact_mask), centre))
+    density, mean_w = _radial_pore_model(pores, plate_mask, u_map, weights, n_bands)
+    missing_mask = intact_mask.astype(bool) & ~plate_mask.astype(bool)
+    u_missing = u_map[missing_mask]
+    edges = np.linspace(0.0, 1.0, n_bands + 1)
+    missing_weight = missing_pores = 0.0
+    unmodelled = 0
+    for b in range(n_bands):
+        area_px = float(np.count_nonzero((u_missing >= edges[b]) & (u_missing < edges[b + 1])))
+        if area_px <= 0:
+            continue
+        if density[b] <= 0:
+            unmodelled += int(area_px)
+            continue
+        missing_pores += area_px * density[b]
+        missing_weight += area_px * density[b] * mean_w[b]
+    if missing_mask.sum() and unmodelled / float(missing_mask.sum()) > 0.05:
+        warnings.append(f"{100 * unmodelled / float(missing_mask.sum()):.0f}% of the missing area lies in "
+                        "radial bands with no observed pores; treated as zero, so the estimate is a lower bound.")
+    k = conductivity_ops.conductivity_from_plate_term(obs_weight + missing_weight, intact_area, element_length_um)
+    return PlateReconstruction(
+        ok=True, observed_area_um2=obs_area, reconstructed_area_um2=intact_area,
+        visible_fraction=visible, inset_um=float("nan"), gap_uniformity=float("nan"),
+        plate_tube_coverage=float("nan"), observed_weight=obs_weight,
+        estimated_missing_weight=missing_weight, k_reconstructed_um2=k,
+        reconstructed_polygon=recon_poly, n_pores_observed=len(pores),
+        estimated_missing_pores=missing_pores, warnings=warnings)

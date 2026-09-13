@@ -134,14 +134,24 @@ def compute_plate_reconstruction(plate: PlateMeasurement,
         """NaN means "not measurable here"; store null rather than a fake number."""
         return None if x is None or (isinstance(x, float) and math.isnan(x)) else float(x)
 
-    res = reconstruct_ops.reconstruct_plate(
-        plate.polygon, tube_polygon, [p for p in plate_pores if not p.excluded],
-        image_shape, um_per_px,
-        element_length_um=cp.sieve_element_length_um,
-        plate_thickness_um=cp.plate_thickness_um,
-        entrance_correction=getattr(cp, "entrance_correction", False))
+    included = [p for p in plate_pores if not p.excluded]
+    common = dict(element_length_um=cp.sieve_element_length_um,
+                  plate_thickness_um=cp.plate_thickness_um,
+                  entrance_correction=getattr(cp, "entrance_correction", False))
+    if len(getattr(plate, "intact_polygon", []) or []) >= 3:
+        # The reviewer drew where the plate is; use it, estimate only the pores.
+        res = reconstruct_ops.reconstruct_from_intact(
+            plate.polygon, plate.intact_polygon, tube_polygon, included,
+            image_shape, um_per_px, **common)
+        source = "drawn"
+    else:
+        res = reconstruct_ops.reconstruct_plate(
+            plate.polygon, tube_polygon, included, image_shape, um_per_px,
+            force_partial=bool(getattr(plate, "partial", False)), **common)
+        source = "estimated"
     return PlateReconstructionRecord(
         ok=res.ok,
+        source=source,
         reconstructed_area_um2=_num(res.reconstructed_area_um2),
         visible_fraction=_num(res.visible_fraction),
         inset_um=_num(res.inset_um),

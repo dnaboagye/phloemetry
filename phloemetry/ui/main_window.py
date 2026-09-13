@@ -403,6 +403,7 @@ class MainWindow(QMainWindow):
 
     def _show_edit_ribbon(self):
         """Reveal the floating correction tools over the image."""
+        self._sync_partial_action()
         self.ribbon.show()
         self.ribbon.place_top_right()
         self.ribbon.raise_()
@@ -615,6 +616,9 @@ class MainWindow(QMainWindow):
              Tool.ADJUST_TUBE, "tube_adj"),
             ("Adjust plate — click a polygon around the plate; pores inside are re-detected",
              Tool.ADJUST_PLATE, "plate_adj"),
+            ("Trace intact plate — outline the whole plate as it would be without the cut or "
+             "overhang; drives reconstruction and becomes training data",
+             Tool.ADJUST_INTACT, "intact_adj"),
         ]
         for tip, tool, icon in specs:
             act = QAction(tool_icon(icon), tip, self, checkable=True)
@@ -623,6 +627,15 @@ class MainWindow(QMainWindow):
             self._tool_group.addAction(act)
             self._tool_actions[tool] = act
             self.ribbon.add_action(act)
+        # Not a tool: a judgement about the plate. Geometry alone cannot tell a
+        # large cutaway from a small plate in an oblique tube, so the reviewer
+        # says which, and the reconstruction gates yield to that.
+        self.act_partial = QAction("Plate is cut away or occluded", self, checkable=True)
+        self.act_partial.setToolTip(
+            "Mark this plate as cut through or hidden. Reconstruction then runs even "
+            "where its own checks would refuse; tracing the intact outline is better.")
+        self.act_partial.toggled.connect(self._toggle_partial)
+        self.ribbon.add_action(self.act_partial).setText("Cut away")
         self.ribbon.hide()
 
         # Fixed bottom-right ribbon: save / navigate annotations.
@@ -766,6 +779,7 @@ class MainWindow(QMainWindow):
         # so completing the trace applies directly (no popup).
         self._region_role = {Tool.ADJUST_TUBE: "tube",
                              Tool.ADJUST_PLATE: "plate",
+                             Tool.ADJUST_INTACT: "intact",
                              Tool.ADD_PORE_POLYGON: "pore"}.get(tool)
         self._tool_actions[tool].setChecked(True)
         self.canvas.set_tool(tool)
@@ -1156,6 +1170,9 @@ class MainWindow(QMainWindow):
         if self._region_role == "plate":
             self._set_plate(polygon)
             return
+        if self._region_role == "intact":
+            self._set_intact(polygon)
+            return
         if self._region_role == "pore":
             self._add_pore_from_polygon(polygon)
             return
@@ -1262,6 +1279,60 @@ class MainWindow(QMainWindow):
             p.plate_id = 1
         self._recompute_and_refresh()
         self.statusBar().showMessage(msg)
+
+    def _set_intact(self, polygon):
+        """Record the reviewer's intact plate outline and reconstruct from it.
+
+        The visible plate stays the measurement; this outline is the reviewer's
+        judgement of where the plate would be without the cut or overhang. It
+        replaces the geometric estimate and is exported as the ``plate_intact``
+        training label, which is how a reconstruction model gets taught.
+        """
+        if not self.result.plates:
+            self.statusBar().showMessage("Set the sieve plate first.")
+            return
+        polygon = self._clip_polygon_to_tube(polygon)
+        meas = self._measure_polygon(polygon)
+        if meas is None:
+            self.statusBar().showMessage("The intact outline must lie within the sieve tube.")
+            return
+        self._push_undo()
+        pl = self.result.plates[0]
+        pl.intact_polygon = meas.polygon
+        pl.partial = True
+        self._sync_partial_action()
+        self._recompute_and_refresh()
+        cp = self.params_panel.params().conductivity
+        if not (cp.enabled and cp.reconstruct_partial):
+            self.statusBar().showMessage(
+                "Intact outline saved. Turn on Compute conductivity and Estimate plates "
+                "cut through to see the reconstruction from it.")
+        else:
+            self.statusBar().showMessage("Intact outline saved; reconstruction now uses it.")
+
+    def _toggle_partial(self, checked: bool):
+        if self.result is None or not self.result.plates:
+            return
+        pl = self.result.plates[0]
+        if pl.partial == bool(checked):
+            return
+        self._push_undo()
+        pl.partial = bool(checked)
+        if not checked:
+            pl.intact_polygon = []          # a plate declared whole has no intact outline
+        self._recompute_and_refresh()
+
+    def _sync_partial_action(self):
+        """Reflect the open plate's judgement on the ribbon without re-triggering it."""
+        act = getattr(self, "act_partial", None)
+        if act is None:
+            return
+        on = bool(self.result and self.result.plates and self.result.plates[0].partial)
+        act.blockSignals(True)
+        try:
+            act.setChecked(on)
+        finally:
+            act.blockSignals(False)
 
     def _add_pore_from_polygon(self, polygon):
         meas = self._measure_polygon(polygon)

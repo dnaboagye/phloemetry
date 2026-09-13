@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.3.5 (unreleased)
+
+### Added
+- **Trace intact plate** tool and **Plate is cut away** toggle. From a partial
+  plate, geometry cannot tell a large cutaway from a small plate in an oblique
+  tube, so the reconstruction gates refused genuine cutaways (PTRC 1026: plate
+  49% of the tube, floor 55%). The toggle skips those gates and lowers the
+  visible floor, flagging the estimate low-confidence; the tool records the
+  reviewer's intact outline, which then supplies the geometry directly, with
+  only the missing pore conductance estimated. The measured plate is untouched.
+  The outline is exported as the `plate_intact` training label, which is what a
+  reconstruction model needs and no existing annotation supplies.
+
+### Fixed
+- **Pores split in two by the watershed are rejoined.** Reviewed pairs such as
+  45/52 and 53/58 on PTRC 1026 share a signature: the union of the fragments is
+  still convex (solidity 0.97 to 0.99) with no waist between them (the narrowest
+  width along the centroid line is 85 to 91% of the pore diameter), where real
+  touching pores pinch to 24 to 39%. Adjacent labels meeting both tests are
+  rejoined after every detector. Scored on the full pipeline against 4,019
+  reviewed pores: for **v2.1**, the model 1026 was analysed with, over-split
+  pores fall from 655 to 420 and correctly matched pores rise from 2,666 to 2,871
+  (+205) for 30 more false merges; for classical, 125 to 81 for 4 more. **v1 is
+  left as it was**: its masks fuse real neighbours across thin walls, so its
+  cuts are mostly right (31 over-splits in 4,019) and the rule undid 42 correct
+  splits for 19 fixes; neither the image brightness nor the model's probability
+  along the cut separates its cases, so the merge is skipped for pore-only
+  models rather than mis-gated. `PoreParams.merge_oversplit` switches it off.
+- **Sieve tube outlines.** Classical found the tube right on a quarter of the
+  reviewed PTRC plates and half-size on the rest (median IoU 0.465, area 0.55×
+  the true tube); v2.1's raw tube had the size but a ragged shape (0.354). The
+  tube is now the closed bright-wall cell when one contains the learned plate,
+  otherwise the convex hull of the learned tube and plate: median IoU 0.706,
+  three plates under 0.5 instead of twelve, and `Overhead_8` from 0.00 to 1.00.
+  A pore-only model (v1) now borrows the plate and tube channels from the
+  bundled multi-region model, so v1's pores come with the same outlines and the
+  manual tube redraw is no longer the routine.
+
 ## 0.3.4 (unreleased)
 
 ### Fixed

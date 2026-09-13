@@ -214,8 +214,132 @@ def segment_pores_in_region(clahe_gray: np.ndarray, raw_gray: np.ndarray,
     return filter_pores(labels, raw_gray, cal, params)
 
 
+def _neck_ratio(union: np.ndarray, c_a, c_b, d_min: float) -> float:
+    """Narrowest width of ``union`` along the segment between two centroids,
+    as a fraction of the smaller pore's equivalent diameter.
+
+    A genuine pair of touching pores pinches to a waist where they meet; the two
+    halves of one pore split by a watershed line do not. ``union`` is a cropped
+    0/1 mask; centroids are in the same crop coordinates.
+    """
+    if d_min <= 0:
+        return 0.0
+    dist = cv2.distanceTransform(union.astype(np.uint8), cv2.DIST_L2, 5)
+    h, w = union.shape
+    (x1, y1), (x2, y2) = c_a, c_b
+    n = 40
+    widths = []
+    for k in range(n + 1):
+        x = int(round(x1 + (x2 - x1) * k / n))
+        y = int(round(y1 + (y2 - y1) * k / n))
+        if 0 <= x < w and 0 <= y < h:
+            widths.append(dist[y, x] * 2.0)
+    if not widths:
+        return 0.0
+    return float(min(widths)) / d_min
+
+
+#: Model paths: a geometrically plausible pair is merged only if the model's
+#: pore probability along the cut line is at least this. Calibrated against the
+#: reviewed pores: for v2.1 the probability along a spurious cut and along a real
+#: wall are indistinguishable (median 0.95 both), so this is a sanity floor
+#: ("the model calls the cut pore, not wall") rather than a discriminator, set
+#: where it costs no correct merge. See docs/ALGORITHMS.md 7.6a.
+MERGE_MIN_BOUNDARY_EVIDENCE = 0.5
+
+
+def merge_oversplit_labels(labels: np.ndarray, *, min_union_solidity: float = 0.95,
+                           min_neck_ratio: float = 0.75, max_passes: int = 3,
+                           evidence: np.ndarray | None = None,
+                           min_boundary_evidence: float = MERGE_MIN_BOUNDARY_EVIDENCE) -> np.ndarray:
+    """Undo watershed over-splitting: rejoin adjacent labels that form one pore.
+
+    Every detector here separates touching pores with a watershed, and a
+    watershed will also cut a single pore in two when its seed picker places two
+    maxima in it. The two cases look different: the halves of one pore make a
+    blob that is still convex (union solidity 0.97 to 0.99 on the reviewed
+    examples that prompted this) with no waist between them (the narrowest
+    width along the centroid line is 85 to 91% of the pore's diameter), whereas
+    two real pores that touch pinch to a waist of 24 to 39% and their union has
+    solidity 0.78 to 0.88. Requiring *both* a convex union and no waist rejoins
+    the former and leaves the latter alone.
+
+    That geometry test is enough for the classical detector (55 over-splits
+    rejoined for 3 false merges on the reviewed sets), but not for the learned
+    ones, whose blobs fuse across thin walls: two real neighbours then look
+    exactly like one split pore. So when ``evidence`` (the model's pore
+    probability map, same shape as ``labels``) is given, a pair is merged only if
+    the mean probability along the shared boundary is at least
+    ``min_boundary_evidence``: the model has to say the cut runs through pore,
+    not wall.
+    """
+    lab = labels.astype(np.int32, copy=True)
+    if lab.max() < 2:
+        return lab
+    for _ in range(max_passes):
+        # Adjacent label pairs: compare each pixel with its right and lower
+        # neighbour and collect the distinct (a, b) label combinations.
+        pairs = set()
+        for da, db in ((lab[:, :-1], lab[:, 1:]), (lab[:-1, :], lab[1:, :]),
+                       (lab[:-1, :-1], lab[1:, 1:]), (lab[:-1, 1:], lab[1:, :-1])):
+            m = (da > 0) & (db > 0) & (da != db)
+            if m.any():
+                a, b = da[m], db[m]
+                lo, hi = np.minimum(a, b), np.maximum(a, b)
+                pairs.update(zip(lo.tolist(), hi.tolist()))
+        if not pairs:
+            break
+        slices = ndi.find_objects(lab)
+        merged_any = False
+        merged_away: set[int] = set()
+        for a, b in sorted(pairs):
+            if a in merged_away or b in merged_away:
+                continue
+            sa, sb = slices[a - 1], slices[b - 1]
+            if sa is None or sb is None:
+                continue
+            y0 = min(sa[0].start, sb[0].start); y1 = max(sa[0].stop, sb[0].stop)
+            x0 = min(sa[1].start, sb[1].start); x1 = max(sa[1].stop, sb[1].stop)
+            crop = lab[y0:y1, x0:x1]
+            ma, mb = crop == a, crop == b
+            union = (ma | mb).astype(np.uint8)
+            cnts, _ = cv2.findContours(union, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            if not cnts:
+                continue
+            cnt = max(cnts, key=cv2.contourArea)
+            hull_area = cv2.contourArea(cv2.convexHull(cnt))
+            if hull_area <= 0:
+                continue
+            solidity = float(union.sum()) / hull_area
+            if solidity < min_union_solidity:
+                continue
+            ya, xa = np.nonzero(ma); yb, xb = np.nonzero(mb)
+            d_min = 2.0 * np.sqrt(min(ma.sum(), mb.sum()) / np.pi)
+            if _neck_ratio(union, (xa.mean(), ya.mean()), (xb.mean(), yb.mean()), d_min) < min_neck_ratio:
+                continue
+            if evidence is not None:
+                k3 = np.ones((3, 3), np.uint8)
+                bd = (((cv2.dilate(ma.astype(np.uint8), k3) > 0) & mb)
+                      | ((cv2.dilate(mb.astype(np.uint8), k3) > 0) & ma))
+                if bd.any():
+                    ev = np.asarray(evidence[y0:y1, x0:x1], dtype=np.float32)
+                    if float(ev[bd].mean()) < min_boundary_evidence:
+                        continue                 # the model sees a wall here
+            crop[mb] = a
+            merged_away.add(b)
+            merged_any = True
+        if not merged_any:
+            break
+    # Relabel densely so callers see consecutive ids.
+    ids = np.unique(lab); ids = ids[ids > 0]
+    lut = np.zeros(int(lab.max()) + 1, dtype=np.int32)
+    lut[ids] = np.arange(1, len(ids) + 1)
+    return lut[lab]
+
+
 def filter_pores(labels: np.ndarray, raw_gray: np.ndarray,
-                 cal: Calibration, params: PoreParams, *, apply_depth: bool = True) -> np.ndarray:
+                 cal: Calibration, params: PoreParams, *, apply_depth: bool = True,
+                 evidence: np.ndarray | None = None) -> np.ndarray:
     """Keep pore-like regions (size, compactness, and optionally **depth**); relabel.
 
     ``depth`` is the local darkness of the region on the *raw* image (a black-tophat
@@ -226,6 +350,10 @@ def filter_pores(labels: np.ndarray, raw_gray: np.ndarray,
     """
     if labels.max() == 0:
         return labels
+    # Rejoin watershed over-splits before any size/shape test, so a pore cut in
+    # two is judged whole rather than as two undersized halves.
+    if getattr(params, "merge_oversplit", True):
+        labels = merge_oversplit_labels(labels, evidence=evidence)
     lo_um2, hi_um2 = params.area_bounds_um2()
     a2px = cal.area_um2_per_px2 if cal.area_um2_per_px2 > 0 else 1.0
     min_area_px = lo_um2 / a2px
@@ -288,4 +416,4 @@ def pores_from_probability(prob: np.ndarray, region_mask: np.ndarray,
         basins = watershed(-smoothed, markers, mask=fg)
         labels = np.where(fg, basins, 0).astype(np.int32)
 
-    return filter_pores(labels, None, cal, params, apply_depth=False)
+    return filter_pores(labels, None, cal, params, apply_depth=False, evidence=prob)

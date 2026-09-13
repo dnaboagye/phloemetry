@@ -70,6 +70,7 @@ class Tool(Enum):
     ADD_PORE_POLYGON = auto()  # click a polygon around a pore to add it
     ADJUST_TUBE = auto()    # trace to replace the sieve tube
     ADJUST_PLATE = auto()   # trace to replace the sieve plate
+    ADJUST_INTACT = auto()  # trace the intact plate through a cut or overhang
     DRAW_POLYGON = auto()
     DRAW_FREEHAND = auto()  # paintbrush
     DRAW_ELLIPSE = auto()
@@ -89,7 +90,8 @@ _DRAW_TOOLS = {Tool.DRAW_POLYGON, Tool.DRAW_FREEHAND, Tool.DRAW_ELLIPSE, Tool.DR
 _MAGNETIC_TOOLS = {Tool.DRAW_MAGNETIC}
 # Polygon (click-vertices, double-click to close) is used by the polygon tool and
 # the adjust-tube / adjust-plate tools (which set the region role directly).
-_POLYGON_TOOLS = {Tool.DRAW_POLYGON, Tool.ADD_PORE_POLYGON, Tool.ADJUST_TUBE, Tool.ADJUST_PLATE}
+_POLYGON_TOOLS = {Tool.DRAW_POLYGON, Tool.ADD_PORE_POLYGON, Tool.ADJUST_TUBE, Tool.ADJUST_PLATE,
+                  Tool.ADJUST_INTACT}
 
 
 def _numpy_to_qpixmap(arr: np.ndarray) -> QPixmap:
@@ -691,6 +693,8 @@ _HINTS = {
     Tool.ADD_PORE_POLYGON: "Add pore (polygon): click vertices around a pore, double-click to close.",
     Tool.ADJUST_TUBE: "Adjust tube: click vertices around the tube, double-click to close.",
     Tool.ADJUST_PLATE: "Adjust plate: click vertices around the plate, double-click to close.",
+    Tool.ADJUST_INTACT: "Trace intact plate: outline the whole plate as it would be without the cut "
+                        "or overhang; double-click to close.",
     Tool.DRAW_POLYGON: "Polygon: click vertices, double-click to finish.",
     Tool.DRAW_FREEHAND: "Paintbrush: press and drag to trace, release to finish.",
     Tool.DRAW_ELLIPSE: "Ellipse: drag a box.",

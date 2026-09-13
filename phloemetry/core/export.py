@@ -87,6 +87,8 @@ def plates_dataframe(result: ImageAnalysisResult) -> pd.DataFrame:
         rc = pl.reconstruction
         rows[-1].update({
             "reconstruction_ok": None if rc is None else rc.ok,
+            "reconstruction_source": None if rc is None else getattr(rc, "source", "estimated"),
+            "plate_marked_partial": bool(getattr(pl, "partial", False)),
             "visible_fraction": None if rc is None else rc.visible_fraction,
             "reconstructed_plate_area_um2": None if rc is None else rc.reconstructed_area_um2,
             "conductivity_k_reconstructed_um2": None if rc is None else rc.conductivity_k_um2,
