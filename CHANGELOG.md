@@ -28,6 +28,22 @@
 - `Cancelled` is a `BaseException`, so a job that wraps each image in
   `except Exception` cannot log a stop as a failure and run on.
 
+### Added
+- **Desmond_unet_v2.1 is built in** beside v1, selectable under *Mode of
+  Analysis → Model*. A three-channel (pore, plate, tube) model retrained on 71
+  reviewed images from four projects, deduplicated by image hash and resampled to
+  0.0358 µm/px. Validation Dice: plate 0.924 (v2: 0.785), tube 0.811 (0.786),
+  pore 0.834 (0.909). On PTRC plates it lifts tube and plate IoU by 0.2 to 0.7
+  over v1's classical outlines, and partial-plate reconstruction, which is
+  computed from those outlines, accepts plates v1 had refused. Its pore channel
+  over-detects relative to v1; v1 remains the better pore detector on its own
+  kind of material.
+- **Training sets can be resampled to one pixel size** (`export_training_dataset
+  (..., target_um_per_px=)`), and the trainer writes that scale into the model
+  card, which inference reads. Mixed-scale sets showed the network the same pore
+  at 2.8× different sizes.
+- `scripts/build_v21_dataset.py` records how the v2.1 set was assembled.
+
 ### Changed
 - **Document tabs behave like an editor's.** They start at the left and grow
   rightward (the platform style had been centring them), can be dragged into a

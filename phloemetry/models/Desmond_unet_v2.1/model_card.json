@@ -1,0 +1,28 @@
+{
+  "name": "Desmond_unet_v2.1",
+  "app_version": "0.3.4",
+  "created_utc": "2026-09-13T14:14:09.920900+00:00",
+  "arch": "unet",
+  "base_channels": 32,
+  "input": "1x1xHxW float [0,1]",
+  "output_channels": [
+    "pore",
+    "plate",
+    "tube"
+  ],
+  "output": "pore + plate + tube foreground probability (independent sigmoids)",
+  "epochs": 150,
+  "crop": 256,
+  "lr": 0.001,
+  "n_train": 57,
+  "n_val": 14,
+  "best_val_dice": 0.8559,
+  "val_dice_per_channel": {
+    "pore": 0.8335,
+    "plate": 0.9235,
+    "tube": 0.8107
+  },
+  "dataset_dir": "training_runs/v2_1/dataset",
+  "train_um_per_px": 0.0358,
+  "train_um_per_px_note": "Pixel size every training image was resampled to (41 of 71 images needed resampling). Inference resamples finer images to this scale."
+}

@@ -73,3 +73,58 @@ def test_project_export_and_load_roundtrip(tmp_path):
     assert len(loaded) == 1
     summary = proj.export_training_dataset(tmp_path / "out", copy_images=False)
     assert summary["n_images"] == 1
+
+
+def test_export_resamples_to_a_target_pixel_size(tmp_path):
+    """A 0.0179 um/px image exported at 0.0358 halves in size, masks with it."""
+    import json
+    import cv2
+    import numpy as np
+    from phloemetry.core.dataset import export_training_dataset
+    from phloemetry.core.schema import (AnalysisParams, Calibration, CalibrationSource,
+                                        ImageAnalysisResult, PlateMeasurement,
+                                        PoreMeasurement, TubeMeasurement)
+    src = tmp_path / "fine.png"
+    cv2.imwrite(str(src), np.full((200, 300), 90, np.uint8))
+    cal = Calibration(um_per_px_x=0.0179, um_per_px_y=0.0179, source=CalibrationSource.MANUAL_ENTRY)
+    sq = [(20, 20), (120, 20), (120, 120), (20, 120)]
+    r = ImageAnalysisResult(
+        image_path=str(src), image_sha1="a" * 40, image_width=300, image_height=200,
+        calibration=cal, params=AnalysisParams(), reviewed=True,
+        tubes=[TubeMeasurement(id=1, area_um2=1, perimeter_um=1, equivalent_diameter_um=1,
+                               centroid_px=(70, 70), polygon=[(10, 10), (290, 10), (290, 190), (10, 190)])],
+        plates=[PlateMeasurement(id=1, area_um2=1, perimeter_um=1, centroid_px=(70, 70), polygon=sq)],
+        pores=[PoreMeasurement(id=1, area_um2=1, area_px=1, perimeter_um=1, equivalent_diameter_um=1,
+                               centroid_px=(60, 60), polygon=[(50, 50), (70, 50), (70, 70), (50, 70)],
+                               plate_id=1)])
+    out = tmp_path / "ds"
+    export_training_dataset([r], out, val_fraction=0.0, target_um_per_px=0.0358)
+    img = cv2.imread(str(out / "images" / "fine.png"), cv2.IMREAD_GRAYSCALE)
+    plate = cv2.imread(str(out / "masks" / "plate" / "fine.png"), cv2.IMREAD_GRAYSCALE)
+    assert img.shape == (100, 150) and plate.shape == (100, 150)
+    assert (plate[10:60, 10:60] > 0).mean() > 0.95        # the square moved with the image
+    splits = json.loads((out / "splits.json").read_text())
+    assert splits["train"] == ["fine.png"]                # resampled image is what the loader reads
+    stats = json.loads((out / "dataset_stats.json").read_text())
+    assert stats["train_um_per_px"] == 0.0358 and stats["n_resampled"] == 1
+
+
+def test_export_without_a_target_keeps_originals(tmp_path):
+    import json
+    import cv2
+    import numpy as np
+    from phloemetry.core.dataset import export_training_dataset
+    from phloemetry.core.schema import (AnalysisParams, Calibration, CalibrationSource,
+                                        ImageAnalysisResult, TubeMeasurement)
+    src = tmp_path / "native.png"
+    cv2.imwrite(str(src), np.zeros((40, 60), np.uint8))
+    cal = Calibration(um_per_px_x=0.0358, um_per_px_y=0.0358, source=CalibrationSource.MANUAL_ENTRY)
+    r = ImageAnalysisResult(image_path=str(src), image_sha1="b" * 40, image_width=60, image_height=40,
+                            calibration=cal, params=AnalysisParams(),
+                            tubes=[TubeMeasurement(id=1, area_um2=1, perimeter_um=1, equivalent_diameter_um=1,
+                                                   centroid_px=(30, 20), polygon=[(0, 0), (59, 0), (59, 39), (0, 39)])])
+    out = tmp_path / "ds"
+    export_training_dataset([r], out, val_fraction=0.0)
+    assert (out / "images" / "native.png").exists()
+    stats = json.loads((out / "dataset_stats.json").read_text())
+    assert stats["train_um_per_px"] is None and stats["n_resampled"] == 0

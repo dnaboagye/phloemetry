@@ -8,6 +8,7 @@ they predict:
 |-------|-----------------|-----------------|----------------------|----------|
 | **Desmond_unet_v1** | 1 — `pore` | pore foreground only | sieve tube **and** plate geometry (classical pore-clustering) | **bundled** |
 | **Desmond_unet_v2** | 3 — `pore, plate, tube` | pore, plate **and** tube regions | nothing — all three come from the model (classical is only a fallback) | `models_experimental/` |
+| **Desmond_unet_v2.1** | 3 — `pore, plate, tube` | as v2, trained on 71 reviewed images from four projects, scale-normalised to 0.0358 µm/px | as v2 | `phloemetry/models/` (bundled since 0.3.4) |
 
 As of 0.2.0 only **v1 is bundled** in the packaged app: v2's pore Dice is a little
 lower and its tube gain is modest, for the label-quality reason set out under
@@ -96,6 +97,41 @@ result.
 its pore Dice (0.909) is slightly below v1's pore-only 0.929. Both models ship —
 use v1 when only pore accuracy matters, v2 when you want the model to choose the
 tube and plate too.
+
+## Desmond_unet_v2.1 (bundled in 0.3.4)
+
+v2 retrained on every reviewed image across the PTRC, Test Folder A, Trial 1 and
+1m projects: 71 unique images (7 reviewed in two projects were taken once, from
+the most recent review), 57 train / 14 validation, every image and mask
+resampled to 0.0358 µm/px (41 of 71 needed it). v2's known weakness was being
+taught the classical tube on 42% of its set; here every tube outline was
+hand-checked.
+
+| Channel | v2 val Dice | **v2.1 val Dice** |
+|---------|------------:|------------------:|
+| plate   | 0.785 | **0.924** |
+| tube    | 0.786 | **0.811** |
+| pore    | 0.909 | 0.834 |
+
+On four PTRC plates against the reviewed outlines, tube IoU went from 0.19 / 0.56 /
+0.20 / 0.55 (v1, classical tube) to 0.68 / 0.77 / 0.74 / 0.54, and plate IoU from
+0.13 / 0.67 / 0.29 / 0.48 to 0.88 / 0.84 / 0.87 / 0.57. Partial-plate
+reconstruction, which is computed from those two outlines, was refused on two of
+the four with v1 and accepted on all four with v2.1.
+
+**The pore channel is the trade-off.** Its validation Dice (0.834) sits below v1
+(0.929) and v2 (0.909), and on the same four plates v2.1 returned 1.3 to 2.4 times
+the reviewed pore count where v1 returned far too few. The validation set now
+includes the fine-scale PTRC frames, so the Dice figures are not on the same
+footing as v1's, but the over-detection is real. Use v2.1 where the tube and
+plate outlines matter (reconstruction, tilt); v1 remains the better pore
+detector on material like its training set. Both are built in and selectable
+under *Mode of Analysis → Model*.
+
+What v2.1 cannot do is reconstruct: every plate label it learned from traces the
+*visible* sieve area. A learned intact outline needs intact outlines drawn,
+through the overhang or cut, as a separate polygon; see the changelog for the
+proposed `intact_polygon` / `plate_intact` channel.
 
 ## Inference at the training scale
 

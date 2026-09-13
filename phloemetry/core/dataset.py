@@ -128,11 +128,21 @@ def export_training_dataset(
     seed: int = 0,
     include_excluded: bool = False,
     copy_images: bool = True,
+    target_um_per_px: float | None = None,
 ) -> dict:
     """Write a full training dataset. Returns a summary dict.
 
     ``results`` must be verified/accepted analyses. Images are copied when their
     ``image_path`` still exists. Split is deterministic given ``seed``.
+
+    ``target_um_per_px`` resamples every image and its masks to one pixel size.
+    A convolutional network's receptive field is fixed in pixels, so a training
+    set that mixes 0.019 and 0.054 um/px shows it the same pore at 2.8x
+    different sizes; normalising the set to the scale the app infers at (see
+    ``ModelStrategy.training_scale``) keeps train and inference geometry the
+    same. Resampled images are written as ``<stem>.png`` (greyscale, databar
+    kept, as at inference) rather than copied. COCO polygons stay in original
+    pixel coordinates; the U-Net does not read them.
     """
     results = [r for r in results if (r.tubes or r.pores)]
     out = Path(out_dir)
@@ -147,19 +157,45 @@ def export_training_dataset(
     train, val = [], []
 
     warnings: list[str] = []
+    names: dict[int, str] = {}
+    n_resampled = 0
     for i, r in enumerate(results):
         stem = Path(r.image_path).stem
+        src = Path(r.image_path)
         masks = rasterize_result(r, include_excluded=include_excluded)
+
+        factor = 1.0
+        if target_um_per_px:
+            cal = r.calibration.um_per_px_x if r.calibration else 0.0
+            if cal and cal > 0:
+                factor = cal / target_um_per_px
+        resample = abs(factor - 1.0) > 0.02
+        if resample:
+            nw = max(8, int(round(r.image_width * factor)))
+            nh = max(8, int(round(r.image_height * factor)))
+            for k in ("pores_instance", "pores_binary", "plate", "tube"):
+                masks[k] = cv2.resize(masks[k], (nw, nh), interpolation=cv2.INTER_NEAREST)
+            n_resampled += 1
+
         _write_png(out / "masks" / "pores_instance" / f"{stem}.png", masks["pores_instance"])
         _write_png(out / "masks" / "pores_binary" / f"{stem}.png", masks["pores_binary"])
         _write_png(out / "masks" / "plate" / f"{stem}.png", masks["plate"])
         _write_png(out / "masks" / "tube" / f"{stem}.png", masks["tube"])
+
+        name = src.name
         if copy_images:
-            src = Path(r.image_path)
-            if src.exists():
-                shutil.copy2(src, out / "images" / src.name)
-            else:
+            if not src.exists():
                 warnings.append(f"source image missing, not copied: {src.name}")
+            elif resample:
+                from .imageio import load_image
+                g = load_image(src, detect_databar=False).gray
+                interp = cv2.INTER_AREA if factor < 1.0 else cv2.INTER_LINEAR
+                g = cv2.resize(g, (nw, nh), interpolation=interp)
+                name = f"{stem}.png"
+                _write_png(out / "images" / name, g)
+            else:
+                shutil.copy2(src, out / "images" / src.name)
+        names[i] = name
         (val if i in val_idx else train).append(r)
 
     coco_kwargs = dict(only_included_pores=not include_excluded)
@@ -168,12 +204,16 @@ def export_training_dataset(
     (out / "annotations" / "instances_val.json").write_text(
         json.dumps(results_to_coco(val, **coco_kwargs), indent=2), encoding="utf-8")
 
-    splits = {"train": [Path(r.image_path).name for r in train],
-              "val": [Path(r.image_path).name for r in val]}
+    idx_of = {id(r): i for i, r in enumerate(results)}
+    splits = {"train": [names[idx_of[id(r)]] for r in train],
+              "val": [names[idx_of[id(r)]] for r in val]}
     (out / "splits.json").write_text(json.dumps(splits, indent=2), encoding="utf-8")
 
     stats = dataset_stats(results, include_excluded=include_excluded)
     stats["n_train"], stats["n_val"] = len(train), len(val)
+    # Carried into the model card by the trainer, and read back at inference.
+    stats["train_um_per_px"] = target_um_per_px
+    stats["n_resampled"] = n_resampled
     (out / "dataset_stats.json").write_text(json.dumps(stats, indent=2), encoding="utf-8")
 
     (out / "README.md").write_text(_DATASET_README, encoding="utf-8")

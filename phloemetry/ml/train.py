@@ -200,6 +200,19 @@ def train_model(dataset_dir: str | Path, out_dir: str | Path, *,
         "val_dice_per_channel": per_ch_dice,
         "dataset_dir": str(dataset_dir),
     }
+    # The pixel size the set was normalised to. Inference resamples finer images
+    # to it (ModelStrategy.training_scale), so a card without it degrades
+    # silently on fine-scale material.
+    try:
+        st = json.loads((dataset_dir / "dataset_stats.json").read_text(encoding="utf-8"))
+        if st.get("train_um_per_px"):
+            card["train_um_per_px"] = float(st["train_um_per_px"])
+            card["train_um_per_px_note"] = (
+                "Pixel size every training image was resampled to "
+                f"({st.get('n_resampled', 0)} of {st.get('n_images', '?')} images "
+                "needed resampling). Inference resamples finer images to this scale.")
+    except (OSError, ValueError):
+        pass
     (out_dir / "model_card.json").write_text(json.dumps(card, indent=2), encoding="utf-8")
     print(f"\nSaved {onnx_path}\nModel card: {out_dir / 'model_card.json'}")
     return card

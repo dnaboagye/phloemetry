@@ -57,3 +57,4 @@ packaging/icons/icon_1024.png
 ~$*.pptx
 ~$*.docx
 /Plate Reconstruction/
+/training_runs/

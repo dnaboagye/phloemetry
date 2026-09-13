@@ -29,3 +29,9 @@ training-label quality rather than the architecture: at the time of training,
 classical auto-output, so on nearly half the set the model was taught to imitate
 the classical tube. See `docs/ML.md` ("How to improve v2") and the correction
 worklist for the path to a v3 worth bundling.
+
+## Superseded by Desmond_unet_v2.1 (0.3.4)
+
+v2.1 is v2 retrained on 71 reviewed, scale-normalised images and is **bundled**
+in `phloemetry/models/`. Plate Dice 0.785 → 0.924, tube 0.786 → 0.811; pore
+0.909 → 0.834. v2 stays here for comparison. See `docs/ML.md`.
