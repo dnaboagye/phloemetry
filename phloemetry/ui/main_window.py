@@ -412,8 +412,10 @@ class MainWindow(QMainWindow):
             ("Exclude pore — click to include/exclude", Tool.EXCLUDE_PORE, "exclude"),
             ("Add pore (magic wand) — click a hole", Tool.ADD_PORE_WAND, "brush"),
             ("Add pore (polygon) — draw a pore outline", Tool.ADD_PORE_POLYGON, "add_pore_poly"),
-            ("Adjust tube — click a polygon around the tube", Tool.ADJUST_TUBE, "tube_adj"),
-            ("Adjust plate — click a polygon around the plate", Tool.ADJUST_PLATE, "plate_adj"),
+            ("Adjust tube — click a polygon around the tube; plate and pores are re-detected",
+             Tool.ADJUST_TUBE, "tube_adj"),
+            ("Adjust plate — click a polygon around the plate; pores inside are re-detected",
+             Tool.ADJUST_PLATE, "plate_adj"),
         ]
         for tip, tool, icon in specs:
             act = QAction(tool_icon(icon), tip, self, checkable=True)
@@ -540,6 +542,10 @@ class MainWindow(QMainWindow):
         self.params_panel.contribution_view_changed.connect(self._on_contribution_view)
         self.params_panel.reconstruction_view_changed.connect(self._on_reconstruction_view)
         self.params_panel.tilt_view_changed.connect(self._on_tilt_view)
+        self.params_panel.conductivity_changed.connect(self._on_conductivity_changed)
+        self.params_panel.band_colors_changed.connect(self._on_band_colors)
+        # Apply whatever the user chose last session.
+        self._on_band_colors(self.params_panel.band_colors())
 
         self.canvas.scalebar_drawn.connect(self._on_scalebar_drawn)
         self.canvas.pore_delete_requested.connect(self._delete_pore)
@@ -616,6 +622,10 @@ class MainWindow(QMainWindow):
             self.calibration = saved.calibration
             self.canvas.calibration = self.calibration
             self.cal_panel.show_calibration(self.calibration)
+            # Show the conductivity settings this image was analysed with, so the
+            # panel describes what is on screen rather than the previous image.
+            self.params_panel.load_conductivity(
+                getattr(saved.params, "conductivity", None))
             self.canvas.render_overlays(self.result)
             self.results_panel.set_result(self.result)
             self._show_edit_ribbon()
@@ -864,7 +874,7 @@ class MainWindow(QMainWindow):
             return
         menu = QMenu(self)
         act_tube = menu.addAction("Set as sieve tube  (detect pores inside)")
-        act_plate = menu.addAction("Set as sieve plate")
+        act_plate = menu.addAction("Set as sieve plate  (re-detect pores inside)")
         act_pore = menu.addAction("Add as pore")
         act_excl = menu.addAction("Exclude pores inside this region")
         menu.addSeparator()
@@ -885,7 +895,13 @@ class MainWindow(QMainWindow):
         return measure_ops.measure_mask(mask, self.calibration)
 
     def _set_tube(self, polygon, *, redetect: bool):
-        """Replace the single sieve tube; optionally auto-detect pores inside it."""
+        """Replace the single sieve tube; optionally auto-detect pores inside it.
+
+        Adjusting a region re-runs everything nested inside it, because the
+        containment hierarchy makes the inner measurements meaningless otherwise:
+        a new **tube** re-detects the plate and the pores, and a new **plate**
+        re-detects the pores (see :meth:`_set_plate`).
+        """
         meas = self._measure_polygon(polygon)
         if meas is None:
             return
@@ -912,7 +928,15 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"Tube set; detected {len(pores)} pore(s) inside.")
         self._recompute_and_refresh()
 
-    def _set_plate(self, polygon):
+    def _set_plate(self, polygon, *, redetect: bool = True):
+        """Replace the sieve plate and re-detect the pores inside it.
+
+        The counterpart of :meth:`_set_tube`: adjusting a region re-runs whatever
+        it contains. A new plate boundary changes which pores belong to the plate
+        and what the detector sees inside it, so simply dropping the pores that
+        now fall outside would leave the ones inside stale, and would never find
+        pores in a region the old plate excluded.
+        """
         # Containment: the sieve plate must sit within the sieve tube.
         polygon = self._clip_polygon_to_tube(polygon)
         meas = self._measure_polygon(polygon)
@@ -924,16 +948,32 @@ class MainWindow(QMainWindow):
             id=1, area_um2=meas.area_um2, perimeter_um=meas.perimeter_um,
             centroid_px=meas.centroid_px, source=MeasurementSource.MANUAL,
             tube_id=1, polygon=meas.polygon)]
-        # Containment: every pore must lie within the plate — drop those outside.
-        kept = [p for p in self.result.pores if self._plate_containing(p.centroid_px) == 1]
-        removed = len(self.result.pores) - len(kept)
-        self.result.pores = kept
+
+        if redetect:
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                # Detect within the plate the user just drew. The plate polygon
+                # that comes back is ignored: the drawn one is the instruction.
+                pores, _ = detect_pores_in_region(
+                    self.loaded.analysis_gray(), meas.polygon, self.calibration,
+                    self.params_panel.params(), plate_id=1)
+            finally:
+                QApplication.restoreOverrideCursor()
+            self.result.pores = pores
+            msg = f"Plate set; re-detected {len(pores)} pore(s) inside."
+        else:
+            # Containment only: drop the pores that now fall outside the plate.
+            kept = [p for p in self.result.pores
+                    if self._plate_containing(p.centroid_px) == 1]
+            removed = len(self.result.pores) - len(kept)
+            self.result.pores = kept
+            msg = "Plate set."
+            if removed:
+                msg += f" Removed {removed} pore(s) outside the plate."
+
         for p in self.result.pores:
             p.plate_id = 1
         self._recompute_and_refresh()
-        msg = "Plate set."
-        if removed:
-            msg += f" Removed {removed} pore(s) outside the plate."
         self.statusBar().showMessage(msg)
 
     def _add_pore_from_polygon(self, polygon):
@@ -1012,9 +1052,20 @@ class MainWindow(QMainWindow):
         return m.polygon if m else polygon
 
     def _recompute_and_refresh(self):
-        # Any recompute follows a manual edit, so mark the result reviewed.
+        """Recompute after a manual edit. Edits count as review."""
         if self.result is not None:
             self.result.reviewed = True
+        self._recompute_derived()
+
+    def _recompute_derived(self):
+        """Recompute everything derived from the pores, plates and parameters.
+
+        Detection is *not* re-run: this is the cheap pass over measurements that
+        already exist. It is what lets the conductivity features be switched on
+        and off per image after the analysis, rather than only at analysis time.
+        """
+        if self.result is None:
+            return
         # Recompute per-plate stats and the image-level aggregate from current pores.
         by_plate: dict[int, list[PoreMeasurement]] = {}
         for p in self.result.pores:
@@ -1042,6 +1093,24 @@ class MainWindow(QMainWindow):
         self.results_panel.set_result(self.result)
         if self.result is not None and not self.ribbon.isVisible():
             self._show_edit_ribbon()
+
+    def _on_band_colors(self, colors):
+        """Adopt the user's contribution-band palette. View only."""
+        self.canvas.band_colors = list(colors)
+        self.canvas.render_overlays()
+
+    def _on_conductivity_changed(self):
+        """Apply changed conductivity settings to the image already on screen.
+
+        Without this the features could only ever be switched on before an
+        analysis ran, so reviewing a project meant re-analysing an image just to
+        see its conductivity. Nothing is re-detected and no measurement changes,
+        only the quantities derived from them, so this does not count as review.
+        """
+        if self.result is None:
+            return
+        self.result.params.conductivity = self.params_panel.params().conductivity
+        self._recompute_derived()
 
     def _wand_add_pore(self, x: float, y: float):
         """Magic-wand: flood-fill the dark hole under the click and add it as a pore."""
@@ -1450,7 +1519,18 @@ class MainWindow(QMainWindow):
         from ..core import save_overlay_png
         base = self.loaded.rgb if self.loaded.rgb is not None else self.loaded.gray
         p = Path(tempfile.gettempdir()) / f"phloemetry_overlay_{id(self.result)}.png"
-        save_overlay_png(base, self.result, str(p))
+        # Export what is on screen, including the optional estimate layers, so a
+        # figure in a report matches the image the user actually reviewed.
+        save_overlay_png(
+            base, self.result, str(p),
+            show_tubes=self.canvas.show_tubes,
+            show_plates=self.canvas.show_plates,
+            show_pores=self.canvas.show_pores,
+            show_labels=self.canvas.show_labels,
+            show_contributions=self.canvas.show_contributions,
+            band_colors=[c.name() for c in self.canvas.band_colors],
+            show_reconstruction=self.canvas.show_reconstruction,
+            show_tilt=self.canvas.show_tilt)
         return str(p)
 
     def batch_analyze(self):

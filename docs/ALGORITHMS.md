@@ -453,6 +453,17 @@ view: turning one on recomputes nothing and changes no measurement.
 | Estimated intact plate | The reconstructed outline dashed, the missing region shaded, and the percentage actually measured (§7.3) | Reconstruction is on |
 | Plate inclination | The hinge the plate is tipped about (solid), the direction it is foreshortened along (dashed, shorter by `cos θ`), the angle, and the face-on outline (§7.4) | Tilt correction is on |
 
+Every layer can be switched on and off per image *after* an analysis, not only
+before one. Toggling recomputes the derived quantities on the open image without
+re-running detection, so a project can be reviewed image by image with the
+features applied where they are wanted. Opening a saved result loads the settings
+it was computed with, so the panel always describes what is on screen.
+
+The contribution band colours are choosable and act as the legend: the swatch in
+the panel is the colour drawn on the image, captioned with the band it marks. They
+live in the user preferences file, never in an analysis record, so a colour choice
+cannot be mistaken for a parameter that affected a measurement.
+
 **Estimated geometry is drawn in magenta everywhere**, deliberately distinct from
 the three measured-outline colours (amber tube, blue plate, green pore) and from
 the contribution ramp, so an estimate can never be mistaken for a measurement at a
@@ -464,6 +475,21 @@ the axes and the angle already carry the information.
 
 All layers render in exported annotated images as well as on screen, so a figure
 matches what was reviewed.
+
+### 7.6 Adjusting a region re-runs what it contains
+
+The containment hierarchy is pore ⊂ plate ⊂ tube, so redrawing an outer boundary
+invalidates the measurements nested inside it:
+
+| Adjusted | Re-run |
+|----------|--------|
+| Sieve tube | plate, then pores |
+| Sieve plate | pores |
+
+Re-detection uses the same strategy as the analysis, so adjusting a region while
+the model strategy is selected keeps using the model. Filtering the existing pores
+by containment is not enough: it leaves the pores inside unchanged and can never
+find pores in a region the previous boundary excluded.
 
 ## 8. Reproducibility
 

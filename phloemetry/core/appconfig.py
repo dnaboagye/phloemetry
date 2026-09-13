@@ -77,3 +77,31 @@ def last_image(project_path: str | Path) -> str | None:
 def forget_project(path: str | Path) -> None:
     path = str(Path(path).resolve())
     _save([e for e in _load() if str(Path(e["path"]).resolve()) != path])
+
+
+# --------------------------------------------------------------------------- #
+# User preferences
+# --------------------------------------------------------------------------- #
+# Display choices that belong to the person, not to a project or a result: they
+# must not travel in an analysis sidecar, where they would read as parameters
+# that affected the measurements.
+PREFS_FILE = CONFIG_DIR / "prefs.json"
+
+
+def _load_prefs() -> dict:
+    try:
+        data = json.loads(PREFS_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def get_pref(key: str, default=None):
+    return _load_prefs().get(key, default)
+
+
+def set_pref(key: str, value) -> None:
+    prefs = _load_prefs()
+    prefs[key] = value
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    PREFS_FILE.write_text(json.dumps(prefs, indent=2), encoding="utf-8")

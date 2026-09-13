@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
     QGraphicsView,
 )
 
+from ..core.overlay import DEFAULT_BAND_COLORS
 from ..core.schema import ImageAnalysisResult
 from .livewire import LiveWire
 
@@ -44,9 +45,6 @@ _PLATE = QColor(0, 120, 255)
 _PORE = QColor(0, 230, 0)
 _PORE_EXCLUDED = QColor(150, 150, 150)
 
-# Contribution bands, high to low. A colourblind-safe sequential ramp: the
-# red-to-pink of Mullendore et al. Figure 3C is hard to separate with deuteranopia.
-_BAND_SAFE = (QColor(214, 96, 20), QColor(246, 190, 100), QColor(120, 170, 215))
 _BAND_ALPHA = 150
 
 # Estimated geometry is magenta throughout. Deliberately distinct from all three
@@ -146,6 +144,9 @@ class MicrographCanvas(QGraphicsView):
         # Per-pore k contribution overlay. Drawn as translucent fills so it never
         # reads as an annotation; pore outlines dim while it is on.
         self.show_contributions = False
+        # Contribution band colours, highest first. Overridden from the params
+        # panel, which persists the user's choice.
+        self.band_colors = [QColor(c) for c in DEFAULT_BAND_COLORS]
         # Estimated-geometry layers: the reconstructed plate and the tilt readout.
         self.show_reconstruction = False
         self.show_tilt = False
@@ -358,7 +359,7 @@ class MicrographCanvas(QGraphicsView):
             band = getattr(pore, "k_contribution_band", None)
             if band is None or not (1 <= band <= 3) or len(pore.polygon) < 3:
                 continue
-            color = QColor(_BAND_SAFE[band - 1])
+            color = QColor(self.band_colors[band - 1])
             color.setAlpha(_BAND_ALPHA)
             self._add_filled_polygon(pore.polygon, color)
 

@@ -1,6 +1,39 @@
 # Changelog
 
-## 0.3.0 (unreleased)
+## 0.3.1 (unreleased)
+
+### Fixed
+- **Adjusting the sieve plate now re-detects the pores inside it.** Adjusting the
+  tube already re-ran the plate and the pores; the plate did not follow suit, it
+  only dropped pores whose centroid fell outside the new boundary. That left the
+  pores inside stale and could never find pores in a region the old plate had
+  excluded. On a test plate shrunk to 42% of its area, filtering kept 56 pores
+  where re-detection finds 95. The order is now consistent: a new **tube** re-runs
+  the plate and the pores, a new **plate** re-runs the pores.
+
+### Added
+- **Conductivity features apply when toggled after an analysis**, not only during
+  the initial run. Reviewing a project image and switching on conductivity, the
+  contribution bands, partial-plate reconstruction or the angled-plate correction
+  now recomputes them on the image already open. Detection is not re-run and no
+  measurement changes, only the quantities derived from them, so this does not
+  count as review. Changes are debounced, since a spin box emits per keystroke and
+  reconstruction costs about 100 ms per plate.
+- **The panel adopts the settings a saved result was computed with** when an image
+  is opened. Previously it kept the previous image's values, so an image analysed
+  at one sieve element length displayed another's, and the first toggle silently
+  rewrote the record.
+- **Choosable colours for the contribution bands**, which double as the legend:
+  each row shows the swatch actually drawn on the image beside what it means
+  ("Top 15% of pores"), tracks the band cut points as they change, and opens a
+  colour picker when clicked. Stored as a user preference in `~/.phloemetry`,
+  never in an analysis record, so a colour choice can never read as something that
+  affected a measurement.
+- **Exported annotated images now include whichever optional layers are on
+  screen.** `save_overlay_png` was discarding them, so an exported figure showed
+  only the base outlines regardless of what had been reviewed.
+
+## 0.3.0
 
 ### Added
 - **Pore entrance resistance (Sampson term)**, a checkbox under the conductivity

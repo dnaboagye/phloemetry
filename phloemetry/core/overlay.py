@@ -23,9 +23,16 @@ COLOR_PORE = (0, 230, 0)        # green
 COLOR_PORE_EXCLUDED = (120, 120, 120)  # gray
 COLOR_LABEL = (255, 255, 255)
 
-# Contribution bands, high to low (BGR). Colourblind-safe orange-to-blue ramp:
-# the reds of Mullendore et al. Figure 3C are hard to separate with deuteranopia.
-BANDS = ((20, 96, 214), (100, 190, 246), (215, 170, 120))
+# Contribution bands, high to low. Colourblind-safe orange-to-blue ramp by
+# default: the reds of Mullendore et al. Figure 3C are hard to separate with
+# deuteranopia. The user can override these per band; this is the fallback and
+# the single source of truth shared with the on-screen canvas.
+DEFAULT_BAND_COLORS = ("#D66014", "#F6BE64", "#78AAD7")
+
+
+def hex_to_bgr(value: str) -> tuple[int, int, int]:
+    v = value.lstrip("#")
+    return int(v[4:6], 16), int(v[2:4], 16), int(v[0:2], 16)
 
 # Estimated geometry is magenta everywhere. Deliberately distinct from all three
 # measured-outline colours (amber tube, blue plate, green pore) and from the
@@ -97,6 +104,7 @@ def render_overlay(
     show_pores: bool = True,
     show_labels: bool = True,
     show_contributions: bool = False,
+    band_colors: tuple[str, ...] | list[str] | None = None,
     show_reconstruction: bool = False,
     show_tilt: bool = False,
     thickness: int = 2,
@@ -134,12 +142,13 @@ def render_overlay(
     if show_contributions:
         # Translucent fills under the outlines, so the banding never reads as an
         # annotation. Pores without a band (k not computed) are simply skipped.
+        bands = [hex_to_bgr(c) for c in (band_colors or DEFAULT_BAND_COLORS)]
         fill = canvas.copy()
         for pore in result.pores:
             b = getattr(pore, "k_contribution_band", None)
             if b is None or not (1 <= b <= 3) or len(pore.polygon) < 3:
                 continue
-            cv2.fillPoly(fill, [_poly(pore.polygon)], BANDS[b - 1])
+            cv2.fillPoly(fill, [_poly(pore.polygon)], bands[b - 1])
         cv2.addWeighted(fill, 0.58, canvas, 0.42, 0.0, dst=canvas)
 
     if show_tubes:
@@ -212,6 +221,12 @@ def render_overlay(
     return cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB)
 
 
-def save_overlay_png(base_image: np.ndarray, result: ImageAnalysisResult, path: str) -> None:
-    rgb = render_overlay(base_image, result)
+def save_overlay_png(base_image: np.ndarray, result: ImageAnalysisResult, path: str,
+                     **layers) -> None:
+    """Write the annotated image. ``layers`` are forwarded to :func:`render_overlay`.
+
+    The caller passes whichever optional layers were on screen, so an exported
+    figure matches what was actually reviewed rather than a bare outline set.
+    """
+    rgb = render_overlay(base_image, result, **layers)
     cv2.imwrite(path, cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))

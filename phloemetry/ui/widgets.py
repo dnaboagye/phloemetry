@@ -8,9 +8,10 @@ makes the panels trivially testable.
 from __future__ import annotations
 
 from PySide6.QtGui import QColor
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
+    QColorDialog,
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
@@ -36,7 +37,9 @@ from ..core.schema import (
     DetectionStrategyName,
     ImageAnalysisResult,
 )
+from ..core.overlay import DEFAULT_BAND_COLORS
 from ..core.units import SUPPORTED_UNITS
+from ..core import appconfig
 
 
 def _combo_qss() -> str:
@@ -211,6 +214,10 @@ class ParamsPanel(QWidget):
     contribution_view_changed = Signal(bool)
     reconstruction_view_changed = Signal(bool)
     tilt_view_changed = Signal(bool)
+    # Any conductivity setting changed. The main window recomputes the derived
+    # quantities on the image already open; detection is not re-run.
+    conductivity_changed = Signal()
+    band_colors_changed = Signal(list)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -402,6 +409,35 @@ class ParamsPanel(QWidget):
         kv.addLayout(bform)
         self._k_band_rows = (self.k_band_top, self.k_band_mid)
 
+        # Band colours, doubling as the legend: each row is the swatch actually
+        # drawn on the image next to what it means, and clicking it changes the
+        # colour. Stored as a user preference, not in the analysis parameters:
+        # a colour choice must never read as something that affected a
+        # measurement.
+        self._band_colors = [QColor(c) for c in appconfig.get_pref(
+            "contribution_band_colors", list(DEFAULT_BAND_COLORS))]
+        self._band_swatches: list[QPushButton] = []
+        self._band_labels: list[QLabel] = []
+        for i in range(3):
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(6)
+            sw = QPushButton()
+            sw.setFixedSize(26, 16)
+            sw.setCursor(Qt.PointingHandCursor)
+            sw.setToolTip("Click to choose this band's colour")
+            sw.clicked.connect(lambda _c=False, idx=i: self._pick_band_color(idx))
+            lab = QLabel()
+            lab.setStyleSheet("color:#8A94A6;")
+            row.addWidget(sw, 0)
+            row.addWidget(lab, 1)
+            kv.addLayout(row)
+            self._band_swatches.append(sw)
+            self._band_labels.append(lab)
+        for sb in (self.k_band_top, self.k_band_mid):
+            sb.valueChanged.connect(lambda _v: self._refresh_band_legend())
+        self._refresh_band_legend()
+
         # --- partial-plate reconstruction ------------------------------------
         self.k_reconstruct = QCheckBox("Estimate plates cut through or occluded")
         self.k_reconstruct.setToolTip(
@@ -450,6 +486,17 @@ class ParamsPanel(QWidget):
             cb.toggled.connect(
                 lambda _on: self._on_k_toggled(self.k_enabled.isChecked()))
 
+        # Applying a changed setting to the open image, debounced: a spin box
+        # emits on every keystroke, and reconstruction costs ~100 ms per plate.
+        self._k_debounce = QTimer(self)
+        self._k_debounce.setSingleShot(True)
+        self._k_debounce.setInterval(250)
+        self._k_debounce.timeout.connect(self.conductivity_changed)
+        for cb in (self.k_enabled, self.k_entrance, self.k_reconstruct, self.k_tilt):
+            cb.toggled.connect(lambda _v: self._k_debounce.start())
+        for sb in (self.k_length, self.k_thickness, self.k_band_top, self.k_band_mid):
+            sb.valueChanged.connect(lambda _v: self._k_debounce.start())
+
         lay.addWidget(self.sec_k)
         self._on_k_toggled(False)
 
@@ -475,6 +522,67 @@ class ParamsPanel(QWidget):
                          (self.k_show_tilt, on and self.k_tilt.isChecked())):
             if not live and cb.isChecked():
                 cb.setChecked(False)
+
+    def load_conductivity(self, cp) -> None:
+        """Show the conductivity settings a saved result was computed with.
+
+        Without this, opening an image analysed at one sieve element length would
+        display whatever the panel last held, and the first toggle would silently
+        rewrite the record with those unrelated values. Signals are blocked so
+        populating the form does not trigger a recompute of the result we are
+        merely displaying.
+        """
+        if cp is None:
+            return
+        widgets = (self.k_enabled, self.k_length, self.k_thickness, self.k_entrance,
+                   self.k_band_top, self.k_band_mid, self.k_reconstruct, self.k_tilt)
+        blocked = [(w, w.blockSignals(True)) for w in widgets]
+        try:
+            self.k_enabled.setChecked(bool(cp.enabled))
+            if cp.sieve_element_length_um > 0:
+                self.k_length.setValue(cp.sieve_element_length_um)
+            if cp.plate_thickness_um > 0:
+                self.k_thickness.setValue(cp.plate_thickness_um)
+            self.k_entrance.setChecked(bool(getattr(cp, "entrance_correction", False)))
+            self.k_band_top.setValue(getattr(cp, "contribution_top_pct", 15.0))
+            self.k_band_mid.setValue(getattr(cp, "contribution_mid_pct", 60.0))
+            self.k_reconstruct.setChecked(bool(getattr(cp, "reconstruct_partial", False)))
+            self.k_tilt.setChecked(bool(getattr(cp, "correct_tilt", False)))
+        finally:
+            for w, prev in blocked:
+                w.blockSignals(prev)
+        # Re-gate the view toggles by hand, since the signals that normally do it
+        # were suppressed above.
+        self._on_k_toggled(self.k_enabled.isChecked())
+        self._refresh_band_legend()
+
+    def band_colors(self) -> list[QColor]:
+        """Colours for the contribution bands, highest first."""
+        return list(self._band_colors)
+
+    def _pick_band_color(self, index: int):
+        chosen = QColorDialog.getColor(
+            self._band_colors[index], self,
+            f"Colour for the {('top', 'middle', 'bottom')[index]} contribution band")
+        if not chosen.isValid():
+            return
+        self._band_colors[index] = chosen
+        appconfig.set_pref("contribution_band_colors",
+                           [c.name() for c in self._band_colors])
+        self._refresh_band_legend()
+        self.band_colors_changed.emit(self.band_colors())
+
+    def _refresh_band_legend(self):
+        """Keep the swatches and their captions in step with the band cut points."""
+        top = self.k_band_top.value()
+        mid = self.k_band_mid.value()
+        low = max(0.0, 100.0 - top - mid)
+        captions = (f"Top {top:g}% of pores", f"Middle {mid:g}%", f"Bottom {low:g}%")
+        for sw, lab, col, cap in zip(self._band_swatches, self._band_labels,
+                                     self._band_colors, captions):
+            sw.setStyleSheet(
+                f"background:{col.name()};border:1px solid #2A323D;border-radius:3px;")
+            lab.setText(cap)
 
     def show_contributions(self) -> bool:
         """Whether the contribution overlay should be drawn right now."""
