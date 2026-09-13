@@ -21,6 +21,39 @@ from .schema import Calibration, ImageAnalysisResult
 SUBDIRS = ("images", "annotations", "ground_truth", "masks", "results", "models")
 
 
+def resolve_source_images(entries: list[dict]) -> list[Path]:
+    """Expand source entries to the image files they name, in a stable order.
+
+    Folders contribute their top-level images only. Recursing would pull in the
+    exported overlay PNGs a project writes under ``results/`` and any subfolder a
+    user keeps derived files in, so a subfolder has to be added as its own
+    source. Duplicates (an image named directly and also inside a chosen folder)
+    appear once, at their first mention.
+    """
+    from .imageio import SUPPORTED_SUFFIXES
+    seen: set[str] = set()
+    out: list[Path] = []
+
+    def _add(p: Path) -> None:
+        key = str(p.resolve())
+        if key in seen:
+            return
+        seen.add(key)
+        out.append(p)
+
+    for e in entries:
+        p = Path(e.get("path", ""))
+        kind = e.get("kind")
+        if kind == "file":
+            if p.is_file() and p.suffix.lower() in SUPPORTED_SUFFIXES:
+                _add(p)
+        elif kind == "folder" and p.is_dir():
+            for f in sorted(p.iterdir()):
+                if f.is_file() and f.suffix.lower() in SUPPORTED_SUFFIXES:
+                    _add(f)
+    return out
+
+
 class Project:
     def __init__(self, root: str | Path):
         self.root = Path(root)
@@ -37,6 +70,45 @@ class Project:
         (proj.root / "project.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
         proj._init_db()
         return proj
+
+    # ---- image sources ---- #
+    # What the user pointed the project at: individual images and folders. Kept
+    # in project.json rather than the index, because it describes intent (where
+    # to look) rather than state (what has been analyzed), and a folder source
+    # can gain images after the project was created.
+    def _meta(self) -> dict:
+        try:
+            return json.loads((self.root / "project.json").read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            return {}
+
+    def _write_meta(self, meta: dict) -> None:
+        (self.root / "project.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+
+    def sources(self) -> list[dict]:
+        """Recorded image sources as ``{"kind": "file"|"folder", "path": str}``."""
+        return [dict(e) for e in self._meta().get("sources", []) if isinstance(e, dict)]
+
+    def add_sources(self, entries: list[dict]) -> int:
+        """Record new sources, ignoring any already present. Returns how many were new."""
+        meta = self._meta()
+        have = {(e.get("kind"), str(Path(e.get("path", "")).resolve()))
+                for e in meta.get("sources", []) if isinstance(e, dict)}
+        added = 0
+        out = list(meta.get("sources", []))
+        for e in entries:
+            key = (e.get("kind"), str(Path(e.get("path", "")).resolve()))
+            if key in have:
+                continue
+            have.add(key)
+            out.append({"kind": e["kind"], "path": str(Path(e["path"]).resolve())})
+            added += 1
+        meta["sources"] = out
+        self._write_meta(meta)
+        return added
+
+    def has_result(self, image_path: str | Path) -> bool:
+        return self.annotation_path(Path(image_path).stem).exists()
 
     @classmethod
     def open(cls, root: str | Path) -> "Project":

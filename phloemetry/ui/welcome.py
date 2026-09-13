@@ -340,14 +340,14 @@ class WelcomeView(QWidget, _TileHost):
         grid = QGridLayout()
         grid.setSpacing(12)
         specs = [
-            ("Start a new project", "Group a folder of micrographs to analyze, review and "
-             "export together.", "sparkle", self.new_project),
+            ("Start a new project", "Name it, choose where it lives, then pick the images "
+             "or folders to analyze together.", "sparkle", self.new_project),
             ("Open an existing project", "Pick up where you left off and continue reviewing.",
              "folder", self.open_project),
             ("Analyze a single image", "Open one micrograph for a quick look or a careful "
              "one-off measurement.", "image", self.open_image),
-            ("Analyze a folder into a project", "Batch-analyze every image, then review the "
-             "results one by one.", "batch", self.analyze_folder),
+            ("Analyze images into a project", "Add images or folders to a project and "
+             "batch-analyze them, then review one by one.", "batch", self.analyze_folder),
         ]
         for i, (title, sub, glyph, sig) in enumerate(specs):
             card = _action_card(title, sub, glyph)

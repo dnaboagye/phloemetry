@@ -810,7 +810,7 @@ class AnnotationQCPanel(QWidget):
         self.summary.setText(
             f"<b>{n_reviewed}</b> reviewed / <b>{len(items)}</b> annotated. "
             "Double-click to open for review." if items
-            else "No annotations yet. Use Projects → Analyze folder into project.")
+            else "No annotations yet. Use Projects → Add images or folders to project.")
         for i in sorted(items, key=lambda d: d["name"]):
             mark = "✓" if i["reviewed"] else "○"
             miss = "  [image missing]" if i.get("missing") else ""

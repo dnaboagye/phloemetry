@@ -21,6 +21,7 @@ from PySide6.QtGui import QAction, QActionGroup, QCursor
 from PySide6.QtWidgets import (
     QApplication,
     QDockWidget,
+    QDialog,
     QFileDialog,
     QFrame,
     QInputDialog,
@@ -36,6 +37,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from PySide6.QtCore import QEvent
 
 from ..core import appconfig
 from ..core import (
@@ -58,7 +61,8 @@ from ..core import (
 )
 from ..core import measure as measure_ops
 from ..core import stats as stats_ops
-from ..core.imageio import SUPPORTED_SUFFIXES, LoadedImage
+from ..core.imageio import SUPPORTED_SUFFIXES, LoadedImage, probe_calibration
+from ..core.project import resolve_source_images
 from ..core.pipeline import (
     analyze_file,
     assign_pore_contributions,
@@ -79,6 +83,7 @@ from ..core.schema import (
 from .canvas import MicrographCanvas, Tool
 from .icons import tool_icon
 from .ribbon import FloatingToolRibbon, NavRibbon, ProgressRibbon
+from .sources import CalibrationPromptDialog, SourcePickerDialog
 from .welcome import ProjectsView, WelcomeView
 from .worker import AnalysisWorker
 from .widgets import AnnotationQCPanel, CalibrationPanel, ParamsPanel, ResultsPanel
@@ -422,7 +427,8 @@ class MainWindow(QMainWindow):
         filemenu.addSeparator()
         self._act("Start new project…", filemenu, self.start_project)
         self._act("Open project…", filemenu, self.open_project)
-        self._act("Analyze folder into project…", filemenu, self.annotate_into_project)
+        self._act("Analyze images into project…", filemenu, self.annotate_into_project)
+        self._act("Add images or folders to project…", filemenu, self.add_to_project)
         self._act("Batch analyze folder…", filemenu, self.batch_analyze, "Ctrl+B")
         filemenu.addSeparator()
         self._act("Save to project", filemenu, self.save_to_project, "Ctrl+S")
@@ -546,10 +552,15 @@ class MainWindow(QMainWindow):
         self.nav_ribbon.hide()
 
         # Progress ribbon (bottom-centre), shown only while an analysis runs.
-        self.progress_ribbon = ProgressRibbon(self.canvas)
-        self.canvas.resized.connect(
-            lambda: self.progress_ribbon.isVisible() and self.progress_ribbon.place_bottom_center())
+        # Parented to the page stack rather than the canvas, so it shows on the
+        # welcome and Projects pages too. As a child of the canvas it was simply
+        # off-screen whenever a batch was started from those pages, which read as
+        # the analysis having stalled.
+        self.progress_ribbon = ProgressRibbon(self.stack)
+        self.progress_ribbon.cancel_requested.connect(self._cancel_worker)
+        self.stack.installEventFilter(self)
         self._worker = None            # keep a ref so the QThread isn't GC'd mid-run
+        self._cal_queue = None         # scale-bar calibration in progress for a batch
 
     # ------------------------------------------------------------------ #
     # Annotation save / navigation (bottom-right ribbon, keyed to the QC list)
@@ -757,15 +768,6 @@ class MainWindow(QMainWindow):
         msg = "; ".join(self.loaded.warnings) or "Image loaded."
         self.statusBar().showMessage(msg)
 
-    def _on_scalebar_drawn(self, x1, y1, x2, y2):
-        cal = calibration_from_scalebar(
-            (x1, y1), (x2, y2),
-            self.cal_panel.scalebar_length(), self.cal_panel.scalebar_unit())
-        self.calibration = cal
-        self.canvas.calibration = cal
-        self.cal_panel.show_calibration(cal)
-        self.statusBar().showMessage(cal.notes)
-
     def _apply_manual_calibration(self, um_per_px: float):
         self.calibration = calibration_from_um_per_px(um_per_px)
         self.canvas.calibration = self.calibration
@@ -895,13 +897,7 @@ class MainWindow(QMainWindow):
         def job(emit):
             return analyze_array(loaded, cal, params, progress=emit)
 
-        worker = AnalysisWorker(job, self)
-        self._worker = worker
-        worker.progress.connect(self.progress_ribbon.set_progress)
-        worker.finished_ok.connect(self._on_analysis_done)
-        worker.failed.connect(self._on_analysis_failed)
-        worker.finished.connect(self._on_analysis_cleanup)
-        worker.start()
+        self._start_worker(job, self._on_analysis_done)
 
     def _on_analysis_done(self, new_result):
         self._push_undo()                    # allow undoing the analysis
@@ -914,6 +910,47 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(
             f"Analyzed: {self.result.image_stats.count} pores across "
             f"{len(self.result.plates)} plate(s).")
+
+    def _start_worker(self, job, on_ok, *, partial=None):
+        """Run ``job`` on the analysis thread with the ribbon and Cancel wired up.
+
+        ``partial`` is a dict the job keeps its running tally in, handed back on
+        cancel so the user is told how much finished. Callers start the ribbon
+        with the task description first.
+        """
+        worker = AnalysisWorker(job, self, partial=partial)
+        self._worker = worker
+        worker.progress.connect(self.progress_ribbon.set_progress)
+        worker.finished_ok.connect(on_ok)
+        worker.failed.connect(self._on_analysis_failed)
+        worker.cancelled.connect(self._on_analysis_cancelled)
+        worker.finished.connect(self._on_analysis_cleanup)
+        worker.start()
+
+    def _cancel_worker(self):
+        if self._worker is not None and self._worker.isRunning():
+            self._worker.cancel()
+
+    def _on_analysis_cancelled(self, partial):
+        """The job stopped at a checkpoint. Whatever it saved before that stands."""
+        tally = partial if isinstance(partial, dict) else {}
+        n, total = tally.get("n"), tally.get("n_files")
+        if n is not None and total is not None:
+            msg = (f"Stopped after {n} of {total} image(s). Results already saved "
+                   "are kept; run the analysis again to do the rest.")
+        else:
+            msg = "Analysis stopped."
+        if tally.get("failures"):
+            msg += "\n\nFailed before the stop:\n" + "\n".join(tally["failures"][:10])
+        self._refresh_qc()
+        self.statusBar().showMessage(msg.splitlines()[0])
+        QMessageBox.information(self, "Analysis stopped", msg)
+
+    def eventFilter(self, obj, event):
+        if obj is self.stack and event.type() == QEvent.Resize \
+                and self.progress_ribbon.isVisible():
+            self.progress_ribbon.place_bottom_center()
+        return super().eventFilter(obj, event)
 
     def _on_analysis_failed(self, message: str):
         if message.startswith("UncalibratedError"):
@@ -1311,7 +1348,8 @@ class MainWindow(QMainWindow):
         m.addAction("Start a project…").triggered.connect(self.start_project)
         m.addAction("Open project folder…").triggered.connect(self.open_project)
         m.addSeparator()
-        m.addAction("Analyze folder into project…").triggered.connect(self.annotate_into_project)
+        m.addAction("Analyze images into project…").triggered.connect(self.annotate_into_project)
+        m.addAction("Add images or folders to project…").triggered.connect(self.add_to_project)
         m.addAction(self.act_review)     # reused persistent action (has Ctrl+R)
         m.addAction("Export project results…").triggered.connect(self.export_project_results)
         m.addAction("Export training dataset…").triggered.connect(self.export_training_data)
@@ -1350,6 +1388,12 @@ class MainWindow(QMainWindow):
             self.show_projects()
 
     def start_project(self):
+        """Name, location, images: creating a project used to stop after two.
+
+        The third step was hidden in a menu, so a new project sat empty until the
+        user found "Analyze folder into project". Now the images are asked for
+        as part of starting, and the analysis begins straight away.
+        """
         name, ok = QInputDialog.getText(self, "Start a project", "Project name:")
         if not ok or not name.strip():
             return
@@ -1360,15 +1404,209 @@ class MainWindow(QMainWindow):
         if (root / "project.json").exists():
             self._activate_project(Project.open(root))
             return
+
+        picker = SourcePickerDialog(
+            self, title=f"Images for “{name.strip()}”",
+            ok_label="Create project and analyze {n} image(s)",
+            empty_label="Create project without images", allow_empty=True)
+        if picker.exec() != QDialog.Accepted:
+            return
         try:
-            self._activate_project(Project.create(root, name.strip()))
+            project = Project.create(root, name.strip())
         except Exception as e:
             QMessageBox.critical(self, "Project error", str(e))
             return
-        QMessageBox.information(
-            self, "Project created",
-            f"Project '{name.strip()}' is ready at:\n{root}\n\n"
-            "Next: Projects → Analyze folder into project… to bulk-analyze a folder.")
+        project.add_sources(picker.sources())
+        self._activate_project(project)
+        images = picker.images()
+        if not images:
+            QMessageBox.information(
+                self, "Project created",
+                f"Project '{name.strip()}' is ready at:\n{root}\n\n"
+                "Add images any time: Projects → Add images or folders to project…")
+            return
+        self._run_project_batch(project, images)
+
+    def add_to_project(self):
+        """Add more images or folders to the active project and analyze them.
+
+        Images the project has already analyzed are left alone, so adding a
+        folder that overlaps what is there does not throw away reviewed work.
+        Restart is the explicit way to redo an image.
+        """
+        if self._worker is not None and self._worker.isRunning():
+            return
+        if self.project is None:
+            self.open_project()
+            if self.project is None:
+                return
+        project = self.project
+        picker = SourcePickerDialog(
+            self, title=f"Add images to “{Path(project.root).name}”",
+            ok_label="Add and analyze {n} image(s)")
+        if picker.exec() != QDialog.Accepted:
+            return
+        project.add_sources(picker.sources())
+        self._run_project_batch(project, picker.images())
+
+    def _run_project_batch(self, project: Project, files: list[Path], *,
+                           replace_existing: bool = False):
+        """Analyze ``files`` into ``project``, asking about calibration first.
+
+        Skips images that already have a result unless ``replace_existing``;
+        then resolves calibration for whatever lacks metadata before the worker
+        starts, so no image fails silently on the background thread.
+        """
+        if self._worker is not None and self._worker.isRunning():
+            return
+        files = [Path(f) for f in files]
+        if replace_existing:
+            todo, skipped = files, 0
+        else:
+            todo = [f for f in files if not project.has_result(f)]
+            skipped = len(files) - len(todo)
+        if not todo:
+            QMessageBox.information(
+                self, "Nothing to analyze",
+                f"All {len(files)} image(s) are already analyzed in this project.\n"
+                "Use Restart on the project tile to redo them.")
+            return
+
+        def then(cals: dict, to_run: list[Path]):
+            self._launch_project_batch(project, to_run, cals, skipped=skipped)
+
+        self._resolve_batch_calibrations(todo, then)
+
+    def _launch_project_batch(self, project: Project, files: list[Path],
+                              cals: dict, *, skipped: int = 0):
+        if not files:
+            QMessageBox.information(self, "Nothing to analyze",
+                                    "No images were left to analyze.")
+            return
+        params = self.params_panel.params()
+        n_files = len(files)
+        tally = {"n": 0, "n_files": n_files, "failures": [], "skipped": skipped}
+
+        def job(emit):
+            for i, f in enumerate(files):
+                emit(int(i * 100 / n_files), f"Loading images ({i + 1}/{n_files})")
+                try:
+                    # A per-image calibration from the prompt wins; otherwise the
+                    # file's own metadata, which the pre-scan confirmed exists.
+                    r = analyze_file(f, calibration=cals.get(str(f)), params=params)
+                    img = load_image(f)
+                    # Each project save opens its own SQLite connection, so this is
+                    # safe on the worker thread.
+                    project.save_calibration(img.sha1, str(f), img.width, img.height,
+                                             r.calibration)
+                    project.save_result(r)
+                    tally["n"] += 1
+                except Exception as e:                       # noqa: BLE001
+                    tally["failures"].append(f"{f.name}: {e}")
+                emit(int((i + 1) * 100 / n_files), f"Analyzing ({i + 1}/{n_files})")
+            return dict(tally)
+
+        self._set_analyze_enabled(False)
+        self.progress_ribbon.start(
+            f"Analyzing {n_files} image(s) into {Path(project.root).name} · "
+            f"{self._strategy_label(params)}")
+        self._start_worker(job, self._on_annotate_done, partial=tally)
+
+    # ---- calibration for images without metadata ---- #
+    def _resolve_batch_calibrations(self, files: list[Path], then):
+        """Find the images with no embedded pixel size and ask about them once.
+
+        ``then(cals, files)`` is called with a ``{path: Calibration}`` map for the
+        images that needed one and the list to run (shorter if the user chose to
+        skip). A header-only probe finds the affected images before anything
+        starts, so the question comes up front instead of as a failure later.
+        Drawing a scale bar needs the canvas, so that route continues through
+        :meth:`_advance_cal_queue` and finishes in :meth:`_on_scalebar_drawn`.
+        """
+        self._cal_queue = None
+        need = [f for f in files if probe_calibration(f) is None]
+        if not need:
+            then({}, list(files))
+            return
+
+        default_um = None
+        if self.calibration is not None and self.calibration.source in (
+                CalibrationSource.MANUAL_ENTRY, CalibrationSource.MANUAL_SCALEBAR):
+            default_um = self.calibration.um_per_px_x
+
+        cals: dict = {}
+        remaining = list(need)
+        run = list(files)
+        while remaining:
+            dlg = CalibrationPromptDialog(
+                self, first_name=remaining[0].name, count=len(remaining),
+                default_um_per_px=default_um,
+                default_length=self.cal_panel.scalebar_length(),
+                default_unit=self.cal_panel.scalebar_unit())
+            if dlg.exec() != QDialog.Accepted:
+                self.statusBar().showMessage("Analysis cancelled.")
+                return
+            d = dlg.decision()
+            if d["mode"] == "skip":
+                drop = {str(f) for f in remaining}
+                run = [f for f in run if str(f) not in drop]
+                remaining = []
+                break
+            if d["mode"] == "manual":
+                cal = calibration_from_um_per_px(d["um_per_px"])
+                targets = remaining if d["apply_all"] else remaining[:1]
+                for f in targets:
+                    cals[str(f)] = cal
+                default_um = d["um_per_px"]
+                remaining = remaining[len(targets):]
+                continue
+            # Scale bar: hand the rest to the canvas and return; the queue calls
+            # ``then`` when the last bar is drawn.
+            self._cal_queue = {
+                "remaining": remaining, "apply_all": d["apply_all"],
+                "length": d["length"], "unit": d["unit"],
+                "cals": cals, "run": run, "then": then, "total": len(remaining)}
+            self._advance_cal_queue()
+            return
+        then(cals, run)
+
+    def _advance_cal_queue(self):
+        q = self._cal_queue
+        if q is None:
+            return
+        if not q["remaining"]:
+            self._cal_queue = None
+            self.statusBar().showMessage("Calibration complete; starting the analysis.")
+            q["then"](q["cals"], q["run"])
+            return
+        f = q["remaining"][0]
+        done = q["total"] - len(q["remaining"])
+        self._load_path(str(f))
+        self.cal_panel.length.setValue(q["length"])
+        self.cal_panel.unit.setCurrentText(q["unit"])
+        self.cal_panel.scalebar_tool_requested.emit()
+        self.statusBar().showMessage(
+            f"Draw the scale bar on {f.name} ({done + 1} of {q['total']}), "
+            f"stated length {q['length']:g} {q['unit']}. The analysis continues "
+            "when the last bar is drawn.")
+
+    def _on_scalebar_drawn(self, x1, y1, x2, y2):
+        q = self._cal_queue
+        length = q["length"] if q else self.cal_panel.scalebar_length()
+        unit = q["unit"] if q else self.cal_panel.scalebar_unit()
+        cal = calibration_from_scalebar((x1, y1), (x2, y2), length, unit)
+        self.calibration = cal
+        self.canvas.calibration = cal
+        self.cal_panel.show_calibration(cal)
+        self.statusBar().showMessage(cal.notes)
+        if q is None:
+            return
+        # A batch is waiting on this bar.
+        targets = q["remaining"] if q["apply_all"] else q["remaining"][:1]
+        for f in targets:
+            q["cals"][str(f)] = cal
+        q["remaining"] = q["remaining"][len(targets):]
+        self._advance_cal_queue()
 
     def _open_project_path(self, path: str) -> Project | None:
         """Attach a project by path (no navigation of its own)."""
@@ -1406,7 +1644,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(
                 self, Path(path).name,
                 "This project has no analyzed images yet.\n\n"
-                "Use “Analyze a folder into a project…” to fill it.")
+                "Use Projects → Add images or folders to project… to fill it.")
 
     def _restart_project(self, project: Project):
         """Re-analyse every image in a project, discarding saved corrections.
@@ -1454,46 +1692,50 @@ class MainWindow(QMainWindow):
         when re-analysing from the working window. Both are destructive, so both
         back the annotations up first; the caller owns the confirmation, because
         the two arrive with different framing.
+
+        Images without embedded calibration are asked about before anything
+        runs, the same way a fresh batch is; the backup is taken only once the
+        run is actually going ahead, so cancelling at the prompt leaves nothing
+        behind.
         """
         name = Path(project.root).name
-        backup = self._backup_annotations(project)
-        params = self.params_panel.params()
-        override = self.calibration if (self.calibration and
-                   self.calibration.source in (CalibrationSource.MANUAL_ENTRY,
-                                               CalibrationSource.MANUAL_SCALEBAR)) else None
         files = [Path(i["path"]) for i in items]
-        n_files = len(files)
 
-        def job(emit):
-            done, failures = 0, []
-            for idx, f in enumerate(files):
-                emit(int(idx * 100 / n_files), f"Re-analysing ({idx + 1}/{n_files})")
-                try:
-                    r = analyze_file(f, calibration=override, params=params)
-                    img = load_image(f)
-                    project.save_calibration(img.sha1, str(f), img.width, img.height,
-                                             r.calibration)
-                    project.save_result(r)               # reviewed resets to False
-                    done += 1
-                except Exception as e:                   # noqa: BLE001
-                    failures.append(f"{f.name}: {e}")
-                emit(int((idx + 1) * 100 / n_files), f"Re-analysing ({idx + 1}/{n_files})")
-            return {"n": done, "n_files": n_files, "failures": failures,
-                    "backup": str(backup) if backup else None}
+        def then(cals: dict, run: list[Path]):
+            if not run:
+                QMessageBox.information(self, name, "No images were left to re-analyse.")
+                return
+            backup = self._backup_annotations(project)
+            params = self.params_panel.params()
+            n_files = len(run)
+            tally = {"n": 0, "n_files": n_files, "failures": [],
+                     "backup": str(backup) if backup else None}
 
-        self._set_analyze_enabled(False)
-        # Move to the working window straight away: the progress ribbon lives over
-        # the canvas, so on the Projects page a restart would run out of sight.
-        self.show_canvas()
-        self.progress_ribbon.start(
-            f"Re-analysing {n_files} image(s) — {name} · {self._strategy_label(params)}")
-        worker = AnalysisWorker(job, self)
-        self._worker = worker
-        worker.progress.connect(self.progress_ribbon.set_progress)
-        worker.finished_ok.connect(self._on_restart_done)
-        worker.failed.connect(self._on_analysis_failed)
-        worker.finished.connect(self._on_analysis_cleanup)
-        worker.start()
+            def job(emit):
+                for idx, f in enumerate(run):
+                    emit(int(idx * 100 / n_files), f"Re-analysing ({idx + 1}/{n_files})")
+                    try:
+                        r = analyze_file(f, calibration=cals.get(str(f)), params=params)
+                        img = load_image(f)
+                        project.save_calibration(img.sha1, str(f), img.width, img.height,
+                                                 r.calibration)
+                        project.save_result(r)               # reviewed resets to False
+                        tally["n"] += 1
+                    except Exception as e:                   # noqa: BLE001
+                        tally["failures"].append(f"{f.name}: {e}")
+                    emit(int((idx + 1) * 100 / n_files),
+                         f"Re-analysing ({idx + 1}/{n_files})")
+                return dict(tally)
+
+            self._set_analyze_enabled(False)
+            # Land on the working window: the first re-analysed image replaces
+            # whatever was on screen when the run finishes.
+            self.show_canvas()
+            self.progress_ribbon.start(
+                f"Re-analysing {n_files} image(s) — {name} · {self._strategy_label(params)}")
+            self._start_worker(job, self._on_restart_done, partial=tally)
+
+        self._resolve_batch_calibrations(files, then)
 
     @staticmethod
     def _backup_annotations(project: Project):
@@ -1664,10 +1906,6 @@ class MainWindow(QMainWindow):
         out = QFileDialog.getExistingDirectory(self, "Output folder")
         if not out:
             return
-        params = self.params_panel.params()
-        override = self.calibration if (self.calibration and
-                   self.calibration.source in (CalibrationSource.MANUAL_ENTRY,
-                                               CalibrationSource.MANUAL_SCALEBAR)) else None
         files = [f for f in sorted(Path(folder).iterdir())
                  if f.suffix.lower() in SUPPORTED_SUFFIXES]
         if not files:
@@ -1675,36 +1913,41 @@ class MainWindow(QMainWindow):
                                     "No supported micrographs found in that folder.")
             return
 
+        def then(cals: dict, to_run: list[Path]):
+            self._launch_export_batch(to_run, cals, out, Path(folder).name)
+
+        self._resolve_batch_calibrations(files, then)
+
+    def _launch_export_batch(self, files: list[Path], cals: dict, out: str, label: str):
+        if not files:
+            QMessageBox.information(self, "Nothing to analyze",
+                                    "No images were left to analyze.")
+            return
+        params = self.params_panel.params()
         n = len(files)
+        tally = {"n": 0, "n_files": n, "failures": [], "results": [], "out": out}
 
         def job(emit):
-            results, failures = [], []
             for i, f in enumerate(files):
                 emit(int(i * 100 / n), f"Loading images ({i + 1}/{n})")
                 try:
-                    r = analyze_file(f, calibration=override, params=params)
+                    r = analyze_file(f, calibration=cals.get(str(f)), params=params)
                     img = load_image(f)
                     base = img.rgb if img.rgb is not None else img.gray
                     export_all(r, base, Path(out) / f.stem, stem=f.stem)
-                    results.append(r)
+                    tally["results"].append(r)
+                    tally["n"] += 1
                 except Exception as e:                       # noqa: BLE001
-                    failures.append(f"{f.name}: {e}")
+                    tally["failures"].append(f"{f.name}: {e}")
                 emit(int((i + 1) * 100 / n), f"Analyzing ({i + 1}/{n})")
-            if results:
-                export_batch(results, out)
-            return {"results": results, "failures": failures, "out": out, "n": n}
+            if tally["results"]:
+                export_batch(tally["results"], out)
+            return dict(tally)
 
         self._set_analyze_enabled(False)
         self.progress_ribbon.start(
-            f"Analyzing {n} image(s) from {Path(folder).name} · "
-            f"{self._strategy_label(params)}")
-        worker = AnalysisWorker(job, self)
-        self._worker = worker
-        worker.progress.connect(self.progress_ribbon.set_progress)
-        worker.finished_ok.connect(self._on_batch_done)
-        worker.failed.connect(self._on_analysis_failed)
-        worker.finished.connect(self._on_analysis_cleanup)
-        worker.start()
+            f"Analyzing {n} image(s) from {label} · {self._strategy_label(params)}")
+        self._start_worker(job, self._on_batch_done, partial=tally)
 
     def _on_batch_done(self, res: dict):
         summary = f"Analyzed {len(res['results'])}/{res['n']} images.\nOutput: {res['out']}"
@@ -1726,7 +1969,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(
                 self, "No annotations",
                 "This project has no saved annotations yet.\n"
-                "Use 'Analyze folder into project…' first.")
+                "Use Projects → Add images or folders to project… first.")
             return
         items, self._review_map = [], {}
         for r in sorted(results, key=lambda r: Path(r.image_path).name):
@@ -1775,64 +2018,27 @@ class MainWindow(QMainWindow):
         self._update_qc_tab_enabled()
 
     def annotate_into_project(self):
-        """Analyze a folder and save each result as a reviewable project annotation."""
+        """Analyze images or folders into a project, as reviewable annotations."""
         if self._worker is not None and self._worker.isRunning():
             return
-        folder = QFileDialog.getExistingDirectory(self, "Folder of micrographs to annotate")
-        if not folder:
+        picker = SourcePickerDialog(self, title="Images to analyze into the project",
+                                    ok_label="Analyze {n} image(s)")
+        if picker.exec() != QDialog.Accepted:
             return
         if self.project is None:
             self.open_project()
             if self.project is None:
                 return
-        override = self.calibration if (self.calibration and
-                   self.calibration.source in (CalibrationSource.MANUAL_ENTRY,
-                                               CalibrationSource.MANUAL_SCALEBAR)) else None
-        params = self.params_panel.params()      # honour the chosen strategy/model + scale
-        files = [f for f in sorted(Path(folder).iterdir())
-                 if f.suffix.lower() in SUPPORTED_SUFFIXES]
-        if not files:
-            QMessageBox.information(self, "No images",
-                                    "No supported micrographs found in that folder.")
-            return
-
-        project, n_files = self.project, len(files)
-
-        def job(emit):
-            n, failures = 0, []
-            for i, f in enumerate(files):
-                emit(int(i * 100 / n_files), f"Loading images ({i + 1}/{n_files})")
-                try:
-                    r = analyze_file(f, calibration=override, params=params)
-                    img = load_image(f)
-                    # Each project save opens its own SQLite connection, so this is
-                    # safe on the worker thread.
-                    project.save_calibration(img.sha1, str(f), img.width, img.height,
-                                             r.calibration)
-                    project.save_result(r)
-                    n += 1
-                except Exception as e:                       # noqa: BLE001
-                    failures.append(f"{f.name}: {e}")
-                emit(int((i + 1) * 100 / n_files), f"Analyzing ({i + 1}/{n_files})")
-            return {"n": n, "n_files": n_files, "failures": failures}
-
-        self._set_analyze_enabled(False)
-        self.progress_ribbon.start(
-            f"Analyzing {n_files} image(s) into {Path(project.root).name} · "
-            f"{self._strategy_label(params)}")
-        worker = AnalysisWorker(job, self)
-        self._worker = worker
-        worker.progress.connect(self.progress_ribbon.set_progress)
-        worker.finished_ok.connect(self._on_annotate_done)
-        worker.failed.connect(self._on_analysis_failed)
-        worker.finished.connect(self._on_analysis_cleanup)
-        worker.start()
+        self.project.add_sources(picker.sources())
+        self._run_project_batch(self.project, picker.images())
 
     def _on_annotate_done(self, res: dict):
         self._refresh_qc()
         # A folder run ends with a list of images to review, so point there next.
         self._show_tab(self.TAB_QC)
         head = f"Analyzed {res['n']}/{res['n_files']} image(s) into the project."
+        if res.get("skipped"):
+            head += f" {res['skipped']} already analyzed and left as they were."
         if res["failures"]:
             head += "\n\nFailed:\n" + "\n".join(res["failures"][:10])
         self._offer_review_or_export(head)

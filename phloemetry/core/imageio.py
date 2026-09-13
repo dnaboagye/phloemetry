@@ -172,6 +172,27 @@ def _calib_from_imagej(tf: tifffile.TiffFile) -> Optional[Calibration]:
                        notes="Pixel size read from ImageJ metadata.")
 
 
+def probe_calibration(path: str | Path) -> Optional[Calibration]:
+    """Read the embedded pixel size from a file's header without loading pixels.
+
+    A batch has to know *before* it starts which images carry no calibration, so
+    the user can be asked once, up front, rather than have those images silently
+    fail on the worker thread. Loading every image in full just to find out would
+    double the batch's I/O; TIFF metadata lives in the header, so this is cheap.
+    Non-TIFF formats carry no pixel-size metadata this app reads, so they return
+    None straight away.
+    """
+    path = Path(path)
+    if path.suffix.lower() not in {".tif", ".tiff"}:
+        return None
+    try:
+        with tifffile.TiffFile(str(path)) as tf:
+            return (_calib_from_fei(tf) or _calib_from_ome(tf)
+                    or _calib_from_imagej(tf))
+    except Exception:                       # noqa: BLE001 - unreadable header
+        return None
+
+
 def _databar_height_from_fei(tf: tifffile.TiffFile, full_h: int) -> int:
     """FEI images record the scanned line count; the extra rows are the databar."""
     try:

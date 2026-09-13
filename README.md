@@ -77,9 +77,19 @@ phloemetry-gui                        # or: python -m phloemetry.ui.app
 ### Getting around
 
 Phloemetry opens on a **start screen**: *Start a new project*, *Open an existing
-project*, *Analyze a single image*, or *Analyze a folder into a project*, with
-your recent projects underneath. Most work is project-shaped — a folder of
+project*, *Analyze a single image*, or *Analyze images into a project*, with
+your recent projects underneath. Most work is project-shaped — a set of
 micrographs analyzed, reviewed and exported together — so that is the front door.
+Starting a project asks for its name, where it lives, and then the images: any
+mix of individual files and folders, chosen in one place. More can be added at
+any time from *Projects → Add images or folders to project…*; images already
+analyzed are left as they are.
+
+Micrographs that carry no pixel-size metadata are noticed before a batch starts.
+The app asks once how to calibrate them — enter the pixel size, or draw the
+scale bar on each — with the option to apply one answer to every affected image,
+or to skip them. Any running analysis can be cancelled from its progress panel;
+results saved before the stop are kept.
 
 Inside the working window, **Projects** (Ctrl+P) opens a tiled view of every known
 project showing analyzed / reviewed counts and review progress; click a tile to

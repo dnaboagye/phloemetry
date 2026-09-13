@@ -177,6 +177,7 @@ class ProgressRibbon(QFrame):
     """
 
     WIDTH = 430
+    cancel_requested = Signal()
 
     def __init__(self, parent):
         super().__init__(parent)
@@ -191,7 +192,11 @@ class ProgressRibbon(QFrame):
             "QLabel#Phase{color:#8A94A6;font-size:11.5px;}"
             "QProgressBar{background:#0E1218;border:1px solid #2A323D;border-radius:4px;"
             "height:16px;text-align:center;color:transparent;}"
-            "QProgressBar::chunk{background:#2563EB;border-radius:3px;}")
+            "QProgressBar::chunk{background:#2563EB;border-radius:3px;}"
+            "QPushButton#Cancel{background:#1E2530;border:1px solid #2A323D;"
+            "border-radius:6px;padding:3px 10px;color:#E4E9F0;}"
+            "QPushButton#Cancel:hover{border-color:#D08770;color:#D08770;}"
+            "QPushButton#Cancel:disabled{color:#8A94A6;border-color:#2A323D;}")
         self.setFixedWidth(self.WIDTH)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(16, 12, 16, 13)
@@ -215,22 +220,42 @@ class ProgressRibbon(QFrame):
         row.addWidget(self._phase, 0, Qt.AlignRight | Qt.AlignVCenter)
         lay.addLayout(row)
 
-        # Line 3: the bar itself, full width.
+        # Line 3: the bar, with Cancel beside it. Cancel is cooperative: the job
+        # stops at its next checkpoint, so the button reads "Cancelling…" until
+        # it does rather than pretending the stop was instant.
+        bar_row = QHBoxLayout()
+        bar_row.setContentsMargins(0, 0, 0, 0)
+        bar_row.setSpacing(8)
         self._bar = QProgressBar()
         self._bar.setRange(0, 100)
         self._bar.setValue(0)
-        lay.addWidget(self._bar)
+        bar_row.addWidget(self._bar, 1)
+        self._cancel = QPushButton("Cancel")
+        self._cancel.setObjectName("Cancel")
+        self._cancel.setCursor(Qt.PointingHandCursor)
+        self._cancel.clicked.connect(self._on_cancel)
+        bar_row.addWidget(self._cancel, 0)
+        lay.addLayout(bar_row)
         self.hide()
 
-    def start(self, task_text: str):
+    def start(self, task_text: str, *, cancellable: bool = True):
         self._task.setText(task_text)
         self._phase.setText("")
         self._pct.setText("0% complete")
         self._bar.setValue(0)
+        self._cancel.setVisible(cancellable)
+        self._cancel.setEnabled(True)
+        self._cancel.setText("Cancel")
         self._fit_height()
         self.place_bottom_center()
         self.show()
         self.raise_()
+
+    def _on_cancel(self):
+        self._cancel.setEnabled(False)
+        self._cancel.setText("Cancelling…")
+        self._phase.setText("Stopping after the current image")
+        self.cancel_requested.emit()
 
     def _fit_height(self):
         """Grow to fit a description that wrapped to more than one line.

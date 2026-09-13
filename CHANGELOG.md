@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.3.3 (unreleased)
+
+### Fixed
+- **Batches no longer fail silently on images without calibration metadata.** A
+  36-image folder in which 28 files carried no pixel size analyzed 8 and dropped
+  the rest into the failure list. A header-only probe now finds those images
+  before the worker starts, and the app asks once how to calibrate them: enter
+  the pixel size, or draw the scale bar on each (the image opens on the canvas
+  and the batch continues when the bar is drawn), with the option to apply one
+  answer to every affected image, or to skip them. The metadata route is not
+  offered, since the prompt only appears when there is none. Applies to
+  analyzing into a project, batch export, and Restart.
+- **The progress panel showed nothing when a batch was started from the start
+  screen or the Projects page.** It was a child of the image canvas, which those
+  pages hide, so the run looked stalled. It now sits over the page stack and
+  shows on every page.
+
+### Added
+- **Starting a project asks for the images.** Name, location, and then a picker
+  that takes any mix of individual images and folders in one place, showing how
+  many images that resolves to; the analysis begins as soon as the project is
+  created. Previously a new project sat empty until the user found the separate
+  menu command. *Analyze images into a project* uses the same picker, and a new
+  *Projects → Add images or folders to project…* extends a project at any time.
+  Sources are recorded in `project.json`. Images the project has already analyzed
+  are skipped rather than overwritten, so adding an overlapping folder never
+  discards reviewed corrections; Restart remains the explicit way to redo.
+- **Cancel on every analysis.** The progress panel has a Cancel button. Stopping
+  is cooperative, at the job's next checkpoint (the next image in a batch, the
+  next phase in a single analysis), and the button says "Cancelling…" until then
+  rather than pretending the stop was instant. Results saved before the stop are
+  kept and the message says how many finished.
+
+### Changed
+- A manually entered calibration no longer silently overrides the embedded pixel
+  size of every image in a batch. Folders routinely mix magnifications (three in
+  one eight-image test folder), so one override was wrong for most of them. The
+  embedded value is used where it exists; a manual value is offered as the
+  default in the prompt for images that have none.
+
 ## 0.3.2 (unreleased)
 
 ### Fixed
