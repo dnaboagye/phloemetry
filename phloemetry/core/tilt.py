@@ -36,11 +36,18 @@ pores show no intrinsic alignment: the fit recovered ``c`` to within 0.03 and th
 direction to within 2 degrees, from ``c = 0.87`` down to ``c = 0.34``.
 
 That still leaves an ambiguity: pores that are intrinsically *aligned* look exactly
-like tilt. So the estimate is only accepted when a second, independent measurement
-agrees — the plate outline. Tilt compresses the outline by the same factor in the
-same direction as it compresses the pores, so the two must match. When they do
-not, the alignment is intrinsic (or something else is going on) and the estimate
-is refused rather than reported.
+like tilt. The plate outline is the only independent check available, and it is a
+weak one. Tilt compresses the outline along the same direction as it compresses
+the pores, so the *direction* can be compared. The *magnitude* cannot: a plate is
+not a circle in its own plane, so its projected axis ratio mixes tilt with
+intrinsic shape (a reviewed plate with no pore signal at all still had an outline
+ratio of 0.64). And a near-round outline has no defensible major axis to compare
+at all.
+
+So the outline is used for direction only, with a tolerance that widens as the
+outline approaches circular, and a mismatch raises a warning rather than
+suppressing the result. Refusing on it was rejecting plates that are visibly
+angled.
 
 The limit this runs into
 ------------------------
@@ -95,9 +102,16 @@ MIN_PORES = 25
 # same sample size: E[R] ~ sqrt(pi) / (2 sqrt(n)). Below this multiple of that
 # expectation there is no directional signal, so the plate is called untilted.
 MIN_R_OVER_NULL = 2.0
-# The pore-derived and outline-derived compressions must agree to be believed.
+# The plate outline corroborates the pore estimate, but only weakly and only for
+# *direction*. Its magnitude is not usable: a plate is not a circle in its own
+# plane, so its projected axis ratio mixes tilt with intrinsic shape. Measured on
+# a plate with no pore signal at all (2010), the outline still read 0.64. And its
+# direction is only meaningful when the outline is elliptical enough to have one:
+# a near-round outline has no defensible major axis, so the tolerance widens as
+# the outline approaches circular, up to no constraint at all.
 MAX_ANGLE_DISAGREEMENT_DEG = 25.0
-MAX_RATIO_DISAGREEMENT = 0.20
+# Above this outline ratio the outline is too round to testify about direction.
+OUTLINE_ROUND_LIMIT = 0.90
 # Bore occlusion. lp*tan(theta) separates the near and far rims; expressed as a
 # fraction of pore diameter, 0.25 already costs about a fifth of the visible
 # aperture *if* the channels run perpendicular to the plate face. Whether they do,
@@ -244,7 +258,6 @@ def estimate_tilt(
     *,
     plate_thickness_um: float = 0.0,
     max_angle_disagreement_deg: float = MAX_ANGLE_DISAGREEMENT_DEG,
-    max_ratio_disagreement: float = MAX_RATIO_DISAGREEMENT,
     max_bore_offset_ratio: float = MAX_BORE_OFFSET_RATIO,
     min_r_over_null: float = MIN_R_OVER_NULL,
 ) -> TiltEstimate:
@@ -291,15 +304,25 @@ def estimate_tilt(
         angle_disagreement_deg=delta, orientation_signal=signal, n_pores=n,
         notes=notes)
 
-    # The two independent measurements have to agree, or the alignment is not tilt.
-    if delta > max_angle_disagreement_deg or abs(c_pore - c_out) > max_ratio_disagreement:
+    # Direction only, and only when the outline is elliptical enough to have a
+    # meaningful one. The tolerance widens as the outline approaches round,
+    # because the major axis of a near-circle is noise.
+    anisotropy = max(1e-6, 1.0 - c_out)
+    tol = min(90.0, max_angle_disagreement_deg * 0.3 / anisotropy)
+    if c_out >= OUTLINE_ROUND_LIMIT:
         notes.append(
-            f"The pores and the plate outline disagree about the foreshortening "
-            f"(direction differs by {delta:.0f} degrees, ratio {c_pore:.2f} against "
-            f"{c_out:.2f}). Tilt would compress both identically, so this is more "
-            "likely intrinsically aligned pores or a naturally elliptical plate than "
-            "an angled plate.")
-        return est
+            f"WARNING: the plate outline is nearly round (ratio {c_out:.2f}), so it "
+            "has no usable direction to check the pore estimate against. The angle "
+            "rests on the pores alone, and pores that are intrinsically aligned "
+            "would look the same. Compare the drawn axes against the image.")
+    elif delta > tol:
+        notes.append(
+            f"WARNING: the pores say the plate is foreshortened along "
+            f"{math.degrees(phi_pore) % 180:.0f} degrees but its outline is "
+            f"compressed along {math.degrees(phi_out) % 180:.0f}, a difference of "
+            f"{delta:.0f}. Tilt compresses both the same way, so the pores may be "
+            "intrinsically aligned rather than foreshortened and this angle may be "
+            "spurious. Compare the drawn axes against the image.")
 
     if c_pore > MIN_CORRECTABLE_COS:
         notes.append("The plate is square to the viewer; no correction needed.")

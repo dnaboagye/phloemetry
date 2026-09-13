@@ -121,13 +121,25 @@ MIN_VISIBLE_FRACTION = 0.75
 # separation held after a 30% cut. Only three non-spanning plates were available,
 # so treat the threshold as provisional.
 MAX_GAP_UNIFORMITY = 2.5
-# Second, independent gate. Gap uniformity detects a plate that sits *irregularly*
-# inside its tube, but a small plate sitting concentrically in a large one has a
-# perfectly uniform gap and would slip through. So also require the inset to be a
-# small fraction of the plate radius: spanning plates measured 0.05 to 0.11, and
-# an obliquely sectioned tube gave 0.92. Both gates are needed; neither alone is
-# sufficient.
+# Retained for reporting only; see the note below on why it is no longer a gate.
 MAX_INSET_RATIO = 0.25
+
+# The gate that actually works: how much of the sieve tube the observed plate
+# covers. Measured over 27 reviewed plates from two projects by cutting 20% away
+# at six angles and comparing the reconstruction against the intact truth, the
+# split is by plate/tube area and nothing else:
+#
+#   reconstructs accurately : plate/tube 0.73 to 0.94   (median error within 12%)
+#   reconstructs badly      : plate/tube 0.22 to 0.68   (median error +16% to +75%)
+#
+# Because the visible-fraction floor caps how much can be missing, the *observed*
+# coverage inherits that separation: at the worst occlusion the floor allows, an
+# accurate case still reads 0.54 or more while a bad one reads at most 0.51.
+MIN_PLATE_TUBE_COVERAGE = 0.55
+# Between the two, the plate may not span the tube and the estimate may be
+# inflated. Warned rather than refused: on complete plates this flags 8 of 8 bad
+# cases and none of the 19 good ones.
+WARN_PLATE_TUBE_COVERAGE = 0.70
 
 
 @dataclass
@@ -146,6 +158,7 @@ class PlateReconstruction:
     visible_fraction: float
     inset_um: float
     gap_uniformity: float
+    plate_tube_coverage: float
     observed_weight: float
     estimated_missing_weight: float
     k_reconstructed_um2: Optional[float] = None
@@ -326,8 +339,7 @@ def reconstruct_plate(
     entrance_correction: bool = False,
     inset_quantile: float = INSET_QUANTILE,
     min_visible_fraction: float = MIN_VISIBLE_FRACTION,
-    max_gap_uniformity: float = MAX_GAP_UNIFORMITY,
-    max_inset_ratio: float = MAX_INSET_RATIO,
+    min_plate_tube_coverage: float = MIN_PLATE_TUBE_COVERAGE,
     n_bands: int = N_RADIAL,
 ) -> PlateReconstruction:
     """Estimate the intact plate area, missing pore conductance, and k.
@@ -355,7 +367,7 @@ def reconstruct_plate(
         return PlateReconstruction(
             ok=False, observed_area_um2=obs_area, reconstructed_area_um2=float("nan"),
             visible_fraction=float("nan"), inset_um=float("nan"),
-            gap_uniformity=uniformity,
+            gap_uniformity=uniformity, plate_tube_coverage=float("nan"),
             observed_weight=obs_weight, estimated_missing_weight=0.0,
             n_pores_observed=len(pores), warnings=warnings + [msg])
 
@@ -373,22 +385,18 @@ def reconstruct_plate(
     if not math.isfinite(inset_px):
         return _fail("Could not measure the plate-to-tube gap.")
 
-    plate_r_px = math.sqrt(obs_area_px / math.pi)
-    inset_ratio = inset_px / plate_r_px if plate_r_px > 0 else float("inf")
-    if uniformity > max_gap_uniformity or inset_ratio > max_inset_ratio:
-        why = ("uneven" if uniformity > max_gap_uniformity
-               else "far too wide")
+    coverage = obs_area_px / float(tube_mask.sum())
+    if coverage < min_plate_tube_coverage:
         warnings.append(
-            f"The plate-to-tube gap is {why} (uniformity {uniformity:.1f}/limit "
-            f"{max_gap_uniformity:.1f}, inset {inset_ratio:.2f} of the plate "
-            f"radius/limit {max_inset_ratio:.2f}) for the plate to be spanning the "
-            "tube. That usually means the tube was sectioned obliquely, so its "
-            "outline is much larger than the plate and gives nothing to "
-            "extrapolate from.")
+            f"The plate covers only {coverage * 100:.0f}% of the sieve tube, below "
+            f"the {min_plate_tube_coverage * 100:.0f}% floor. A plate that small "
+            "relative to its tube is not spanning it, usually because the tube was "
+            "sectioned obliquely, so there is no inset to extrapolate from.")
         return PlateReconstruction(
             ok=False, observed_area_um2=obs_area, reconstructed_area_um2=float("nan"),
             visible_fraction=float("nan"), inset_um=inset_px * um_per_px,
-            gap_uniformity=uniformity, observed_weight=obs_weight,
+            gap_uniformity=uniformity, plate_tube_coverage=coverage,
+            observed_weight=obs_weight,
             estimated_missing_weight=0.0, n_pores_observed=len(pores),
             warnings=warnings)
 
@@ -408,6 +416,13 @@ def reconstruct_plate(
     recon_poly = _mask_to_poly(recon_mask)
     recon_prof = _radius_profile(recon_poly, centre)
 
+    if coverage < WARN_PLATE_TUBE_COVERAGE:
+        warnings.append(
+            f"The plate covers {coverage * 100:.0f}% of the sieve tube, under the "
+            f"{WARN_PLATE_TUBE_COVERAGE * 100:.0f}% at which reconstruction was "
+            "reliable in testing. It may not span the tube, in which case the "
+            "estimated area is too large. Check the shaded region against the "
+            "image before using this.")
     if visible >= 0.995:
         warnings.append("Plate appears complete; no reconstruction was needed.")
     if visible < min_visible_fraction:
@@ -417,7 +432,8 @@ def reconstruct_plate(
         return PlateReconstruction(
             ok=False, observed_area_um2=obs_area, reconstructed_area_um2=recon_area,
             visible_fraction=visible, inset_um=inset_px * um_per_px,
-            gap_uniformity=uniformity, observed_weight=obs_weight,
+            gap_uniformity=uniformity, plate_tube_coverage=coverage,
+            observed_weight=obs_weight,
             estimated_missing_weight=0.0, n_pores_observed=len(pores),
             warnings=warnings)
 
@@ -459,6 +475,7 @@ def reconstruct_plate(
         visible_fraction=visible,
         inset_um=inset_px * um_per_px,
         gap_uniformity=uniformity,
+        plate_tube_coverage=coverage,
         observed_weight=obs_weight,
         estimated_missing_weight=missing_weight,
         k_reconstructed_um2=k_recon,

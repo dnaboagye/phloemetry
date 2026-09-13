@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QStackedWidget,
+    QTabBar,
     QTabWidget,
     QToolBar,
     QVBoxLayout,
@@ -152,6 +153,32 @@ class MainWindow(QMainWindow):
         cl.setContentsMargins(0, 0, 0, 0)
         cl.setSpacing(0)
         self._central_layout = cl
+        # Open documents, Photoshop-style: one tab per open project and per
+        # single image, so moving between them is a click instead of reopening.
+        self.doc_tabs = QTabBar(self)
+        self.doc_tabs.setObjectName("DocTabs")
+        self.doc_tabs.setTabsClosable(True)
+        self.doc_tabs.setMovable(True)
+        self.doc_tabs.setExpanding(False)
+        self.doc_tabs.setDrawBase(False)
+        self.doc_tabs.setElideMode(Qt.ElideMiddle)
+        self.doc_tabs.setUsesScrollButtons(True)
+        self.doc_tabs.hide()                     # nothing open yet
+        self.doc_tabs.setStyleSheet(
+            "#DocTabs{background:#11151C;border-bottom:1px solid #2A323D;}"
+            "#DocTabs::tab{background:#171C24;color:#8A94A6;border:1px solid #2A323D;"
+            "border-bottom:none;border-top-left-radius:6px;border-top-right-radius:6px;"
+            "padding:5px 12px;margin-right:2px;max-width:260px;}"
+            "#DocTabs::tab:selected{background:#1E2530;color:#E4E9F0;}"
+            "#DocTabs::tab:hover{color:#E4E9F0;}"
+            "#DocTabs::close-button{image:none;subcontrol-position:right;}"
+        )
+        self.doc_tabs.currentChanged.connect(self._on_doc_tab_changed)
+        self.doc_tabs.tabCloseRequested.connect(self._on_doc_tab_closed)
+        # Set while a tab switch is loading, so the load does not re-enter and
+        # create or reselect tabs underneath itself.
+        self._switching_doc = False
+        cl.addWidget(self.doc_tabs, 0)
         cl.addWidget(self.stack, 1)
         self.setCentralWidget(self._central)
         # Right dock column spans the full height (starts at the very top).
@@ -188,6 +215,88 @@ class MainWindow(QMainWindow):
         p.open_project.connect(self.open_project)
         p.project_action.connect(self._project_action)
         p.back.connect(self._leave_projects)
+
+    # ------------------------------------------------------------------ #
+    # Open-document tabs
+    # ------------------------------------------------------------------ #
+    # A tab is a place to work, not a cached document: it stores only what is
+    # needed to reopen (a project root, or an image path) and switching re-runs
+    # the normal open path. That keeps one code path for opening things and
+    # avoids holding several images and results in memory at once.
+    def _doc_index(self, key: str) -> int:
+        for i in range(self.doc_tabs.count()):
+            if self.doc_tabs.tabData(i) and self.doc_tabs.tabData(i).get("key") == key:
+                return i
+        return -1
+
+    def _open_doc_tab(self, kind: str, key: str, title: str):
+        """Select the tab for this document, adding one if it is not open yet."""
+        if self._switching_doc:
+            return
+        i = self._doc_index(key)
+        if i < 0:
+            i = self.doc_tabs.addTab(title)
+            self.doc_tabs.setTabData(i, {"kind": kind, "key": key})
+            self.doc_tabs.setTabToolTip(i, key)
+        else:
+            self.doc_tabs.setTabText(i, title)
+        self.doc_tabs.setVisible(self.doc_tabs.count() > 0)
+        if self.doc_tabs.currentIndex() != i:
+            self._switching_doc = True          # already in the right context
+            try:
+                self.doc_tabs.setCurrentIndex(i)
+            finally:
+                self._switching_doc = False
+
+    def _on_doc_tab_changed(self, index: int):
+        if self._switching_doc or index < 0:
+            return
+        data = self.doc_tabs.tabData(index)
+        if not data:
+            return
+        self._switching_doc = True
+        try:
+            if data["kind"] == "project":
+                self._open_project_path(data["key"])
+                target = self._resume_path()
+                if target:
+                    self._load_path(target)
+                else:
+                    self.show_projects()
+            else:
+                self._detach_project()
+                self._load_path(data["key"])
+        finally:
+            self._switching_doc = False
+
+    def _on_doc_tab_closed(self, index: int):
+        data = self.doc_tabs.tabData(index) or {}
+        was_current = index == self.doc_tabs.currentIndex()
+        self.doc_tabs.removeTab(index)
+        if self.doc_tabs.count() == 0:
+            self.doc_tabs.hide()
+            self._detach_project()
+            self.loaded = None
+            self.result = None
+            self.results_panel.set_result(None)
+            self.canvas.result = None
+            self.show_welcome()
+            return
+        self.doc_tabs.setVisible(True)
+        if was_current:
+            self._on_doc_tab_changed(self.doc_tabs.currentIndex())
+
+    def _detach_project(self):
+        """Leave the current project without touching anything on disk.
+
+        Opening a single image used to leave the project attached, so the resume
+        point written on load pointed the project at an unrelated image: reopening
+        the project landed on it. Single images are their own documents now.
+        """
+        self.project = None
+        self.qc_panel.set_items([])
+        self.projects_view.set_active(None)
+        self._update_nav_ribbon()
 
     def show_welcome(self):
         self.welcome_view.refresh()
@@ -574,7 +683,12 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getOpenFileName(self, "Open micrograph", "", _IMAGE_FILTER)
         if not path:
             return
+        # A single image is its own document. Leaving the project attached wrote
+        # this image as the project's resume point, so reopening the project
+        # landed on an image that was never part of it.
+        self._detach_project()
         self._load_path(path)
+        self._open_doc_tab("image", path, Path(path).name)
 
     def _load_path(self, path: str):
         try:
@@ -594,6 +708,13 @@ class MainWindow(QMainWindow):
             appconfig.set_last_image(self.project.root, path)
         self._set_analyze_enabled(True)            # image loaded → analysis available
         self._update_nav_ribbon()
+        if self.project is not None:
+            # Show which image of the project is open, the way an editor shows the
+            # open file rather than just the folder.
+            i = self._doc_index(str(self.project.root))
+            if i >= 0:
+                self.doc_tabs.setTabText(
+                    i, f"{Path(self.project.root).name} — {Path(path).name}")
         base = self.loaded.rgb if self.loaded.rgb is not None else self.loaded.gray
         # Feed the databar-free grayscale to the magnetic lasso's edge engine.
         self.canvas.set_image(base, gray_for_livewire=self.loaded.analysis_gray())
@@ -1211,6 +1332,7 @@ class MainWindow(QMainWindow):
 
     def _activate_project(self, project: Project):
         self.project = project
+        self._open_doc_tab("project", str(project.root), Path(project.root).name)
         project.backfill_reviewed()          # one-time, for pre-index projects
         appconfig.register_project(project.root, Path(project.root).name)
         self.setWindowTitle(f"Phloemetry — project: {Path(project.root).name}")

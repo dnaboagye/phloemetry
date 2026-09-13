@@ -10,7 +10,7 @@ from phloemetry.core.conductivity import (
     pore_conductance_weights,
 )
 from phloemetry.core.reconstruct import (
-    MAX_GAP_UNIFORMITY,
+    MIN_PLATE_TUBE_COVERAGE,
     MIN_VISIBLE_FRACTION,
     _poly_area,
     gap_uniformity,
@@ -90,17 +90,20 @@ def test_pores_inside_drops_the_cut_away_ones():
 # gap uniformity: does the plate span the tube?
 # --------------------------------------------------------------------------- #
 def test_spanning_plate_has_uniform_gap():
-    assert gap_uniformity(PLATE, TUBE, CENTRE) < MAX_GAP_UNIFORMITY
+    assert gap_uniformity(PLATE, TUBE, CENTRE) < 2.5
 
 
-def test_uniformity_alone_misses_a_concentric_small_plate():
-    """Why two gates exist.
+def test_gap_uniformity_alone_cannot_gate_reconstruction():
+    """Why the gap statistics were abandoned as gates.
 
     A small plate sitting concentrically in a large tube has a perfectly uniform
-    gap, so uniformity says nothing; only the inset-to-radius gate catches it.
-    Real obliquely sectioned tubes are irregular and trip uniformity instead.
+    gap, so uniformity reports nothing wrong even though the plate plainly does
+    not span the tube. Measured across 27 reviewed plates, no gap statistic
+    separated the cases that reconstruct accurately from those that do not;
+    plate-to-tube coverage did. Uniformity is still reported, but only as
+    information.
     """
-    assert gap_uniformity(_circle(*CENTRE, 60), TUBE, CENTRE) < MAX_GAP_UNIFORMITY
+    assert gap_uniformity(_circle(*CENTRE, 60), TUBE, CENTRE) < 2.5
 
 
 # --------------------------------------------------------------------------- #
@@ -161,11 +164,26 @@ def test_reconstructed_k_lands_near_the_truth():
 
 
 def test_refuses_when_too_little_is_visible():
-    cut = occlude_polygon(PLATE, 0.60, 0.0)
-    res = _reconstruct(cut, pores_inside(PORES, cut))
+    """A plate that still covers its tube, but with too much of it missing.
+
+    The tube here is barely larger than the plate, so coverage stays above its
+    floor and the visible-fraction floor is the one under test.
+    """
+    tube = _circle(*CENTRE, 154)
+    cut = occlude_polygon(PLATE, 0.40, 0.0)
+    res = reconstruct_plate(cut, tube, pores_inside(PORES, cut), SHAPE, UM_PER_PX,
+                            element_length_um=269.0, plate_thickness_um=1.0)
     assert not res.ok
     assert res.k_reconstructed_um2 is None
     assert any("visible" in w for w in res.warnings)
+
+
+def test_refuses_when_the_plate_barely_covers_the_tube():
+    small = _circle(*CENTRE, 90)          # 90^2/160^2 = 32% of the tube
+    res = _reconstruct(small, _grid_pores(90))
+    assert not res.ok
+    assert res.plate_tube_coverage < MIN_PLATE_TUBE_COVERAGE
+    assert any("covers only" in w for w in res.warnings)
 
 
 def test_refuses_when_the_plate_does_not_span_the_tube():
@@ -173,7 +191,15 @@ def test_refuses_when_the_plate_does_not_span_the_tube():
     res = _reconstruct(small, _grid_pores(60))
     assert not res.ok
     assert res.k_reconstructed_um2 is None
-    assert any("spanning the tube" in w for w in res.warnings)
+    assert any("sieve tube" in w for w in res.warnings)
+
+
+def test_warns_between_the_coverage_floor_and_the_reliable_range():
+    """0.55 to 0.70 coverage is estimated but flagged, not refused."""
+    mid = _circle(*CENTRE, 128)           # 128^2/160^2 = 64% of the tube
+    res = _reconstruct(mid, _grid_pores(128))
+    assert MIN_PLATE_TUBE_COVERAGE <= res.plate_tube_coverage < 0.70
+    assert any("covers" in w for w in res.warnings)
 
 
 def test_refuses_without_a_tube():
@@ -219,10 +245,10 @@ def test_entrance_correction_flows_through():
     assert corr.estimated_missing_weight < plain.estimated_missing_weight
 
 
-def test_floor_and_uniformity_defaults_are_the_calibrated_ones():
+def test_thresholds_are_the_calibrated_ones():
     """Guards against a silent change to thresholds set by the validation sweep."""
     assert MIN_VISIBLE_FRACTION == 0.75
-    assert MAX_GAP_UNIFORMITY == 2.5
+    assert MIN_PLATE_TUBE_COVERAGE == 0.55
 
 
 def test_reconstruction_returns_a_drawable_outline():

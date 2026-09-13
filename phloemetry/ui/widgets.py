@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -330,9 +331,6 @@ class ParamsPanel(QWidget):
         kv = QVBoxLayout(self.sec_k.content)
         kv.setContentsMargins(6, 8, 6, 4)
         self.k_enabled = QCheckBox("Compute conductivity (k)")
-        self.k_enabled.setToolTip(
-            "k after Mullendore et al. (2010), summed over every measured pore.\n"
-            "Needs sieve element length and plate thickness from longitudinal views.")
         self.k_enabled.toggled.connect(self._on_k_toggled)
         kv.addWidget(self.k_enabled)
 
@@ -341,7 +339,6 @@ class ParamsPanel(QWidget):
         self.k_length.setRange(0.0, 1e6)
         self.k_length.setDecimals(2)
         self.k_length.setSuffix(" µm")
-        self.k_length.setToolTip("l — sieve element length, from longitudinal sections")
         kform.addRow("Sieve element length (l)", self.k_length)
 
         self.k_thickness = QDoubleSpinBox()
@@ -354,13 +351,6 @@ class ParamsPanel(QWidget):
         # measurement. lp drives k, the weighting of the entrance term, and how far
         # the angled-plate result can be trusted, so it is worth measuring.
         self.k_thickness.setValue(0.19)
-        self.k_thickness.setToolTip(
-            "lp — sieve plate thickness, from longitudinal sections.\n\n"
-            "Sub-micron in every species where it has been measured "
-            "(0.39 µm in Phyllostachys, Mullendore et al. 2010).\n\n"
-            "This value matters three times over: it sets k, it decides how much "
-            "the pore entrance term contributes, and it sets how far an "
-            "angled-plate correction can be trusted. Measure it if you can.")
         kform.addRow("Sieve plate thickness (lp)", self.k_thickness)
         kv.addLayout(kform)
 
@@ -371,113 +361,79 @@ class ParamsPanel(QWidget):
         # of the per-pore denominator (71% at lp = 0.2 um for a typical pore), so
         # leaving it out overstates the plate term roughly 3.5-fold.
         self.k_entrance.setChecked(True)
-        self.k_entrance.setToolTip(
-            "Each pore contributes rp⁴/(8·lp + 3π·rp) instead of rp⁴/(8·lp).\n\n"
-            "Off  — Mullendore et al. (2010) eq. 2, as printed.\n"
-            "On   — Knoblauch et al. (2016) eq. A3, as used for Ipomoea.\n\n"
-            "On returns a lower k. Values computed the two ways are not "
-            "comparable, so the setting is recorded with every result.")
         kv.addWidget(self.k_entrance)
 
         # --- contribution display (view only; no effect on the numbers) ------
         self.k_show_contrib = QCheckBox("Show each pore's contribution to k")
-        self.k_show_contrib.setToolTip(
-            "Colour pores by their share of the plate's conductance.\n"
-            "Because conductance goes as the fourth power of pore radius, a few "
-            "pores usually carry most of it.")
         self.k_show_contrib.toggled.connect(self.contribution_view_changed)
         kv.addWidget(self.k_show_contrib)
 
-        bform = QFormLayout()
-        self.k_band_top = QDoubleSpinBox()
-        self.k_band_top.setRange(0.0, 100.0)
-        self.k_band_top.setDecimals(0)
-        self.k_band_top.setSuffix(" %")
-        self.k_band_top.setValue(15.0)
-        self.k_band_top.setToolTip("Share of pores, by count, in the top band.")
-        bform.addRow("Top band (by pore count)", self.k_band_top)
-
-        self.k_band_mid = QDoubleSpinBox()
-        self.k_band_mid.setRange(0.0, 100.0)
-        self.k_band_mid.setDecimals(0)
-        self.k_band_mid.setSuffix(" %")
-        self.k_band_mid.setValue(60.0)
-        self.k_band_mid.setToolTip(
-            "Share of pores, by count, in the middle band. "
-            "The bottom band is whatever remains.")
-        bform.addRow("Middle band", self.k_band_mid)
-        kv.addLayout(bform)
-        self._k_band_rows = (self.k_band_top, self.k_band_mid)
-
-        # Band colours, doubling as the legend: each row is the swatch actually
-        # drawn on the image next to what it means, and clicking it changes the
-        # colour. Stored as a user preference, not in the analysis parameters:
-        # a colour choice must never read as something that affected a
-        # measurement.
+        # One row per band: the colour actually drawn on the image, the share of
+        # pores in it, and what it is. That makes the control its own legend, so
+        # the reader is not matching numbers to colours in their head. The bottom
+        # band is whatever the first two leave over, so it is shown rather than
+        # asked for. Colours are a user preference, never analysis parameters: a
+        # colour choice must not read as something that affected a measurement.
         self._band_colors = [QColor(c) for c in appconfig.get_pref(
             "contribution_band_colors", list(DEFAULT_BAND_COLORS))]
+
+        def _band_box(value: float, editable: bool) -> QDoubleSpinBox:
+            sb = QDoubleSpinBox()
+            sb.setRange(0.0, 100.0)
+            sb.setDecimals(0)
+            sb.setSuffix(" %")
+            sb.setValue(value)
+            sb.setFixedWidth(64)          # "100 %" and the arrows, nothing more
+            sb.setAlignment(Qt.AlignRight)
+            if not editable:
+                sb.setReadOnly(True)
+                sb.setButtonSymbols(QDoubleSpinBox.NoButtons)
+                sb.setFocusPolicy(Qt.NoFocus)
+            return sb
+
+        self.k_band_top = _band_box(15.0, True)
+        self.k_band_mid = _band_box(60.0, True)
+        self.k_band_low = _band_box(25.0, False)
+        self._band_boxes = (self.k_band_top, self.k_band_mid, self.k_band_low)
+        self._k_band_rows = (self.k_band_top, self.k_band_mid)
+
+        bgrid = QGridLayout()
+        bgrid.setContentsMargins(0, 2, 0, 0)
+        bgrid.setHorizontalSpacing(8)
+        bgrid.setVerticalSpacing(4)
         self._band_swatches: list[QPushButton] = []
-        self._band_labels: list[QLabel] = []
-        for i in range(3):
-            row = QHBoxLayout()
-            row.setContentsMargins(0, 0, 0, 0)
-            row.setSpacing(6)
+        for i, (box, caption) in enumerate(zip(
+                self._band_boxes,
+                ("Top band, by pore count", "Middle band", "Bottom band"))):
             sw = QPushButton()
             sw.setFixedSize(26, 16)
             sw.setCursor(Qt.PointingHandCursor)
-            sw.setToolTip("Click to choose this band's colour")
             sw.clicked.connect(lambda _c=False, idx=i: self._pick_band_color(idx))
-            lab = QLabel()
+            lab = QLabel(caption)
             lab.setStyleSheet("color:#8A94A6;")
-            row.addWidget(sw, 0)
-            row.addWidget(lab, 1)
-            kv.addLayout(row)
+            bgrid.addWidget(sw, i, 0)
+            bgrid.addWidget(box, i, 1)
+            bgrid.addWidget(lab, i, 2)
             self._band_swatches.append(sw)
-            self._band_labels.append(lab)
+        bgrid.setColumnStretch(2, 1)
+        kv.addLayout(bgrid)
+
         for sb in (self.k_band_top, self.k_band_mid):
             sb.valueChanged.connect(lambda _v: self._refresh_band_legend())
         self._refresh_band_legend()
 
         # --- partial-plate reconstruction ------------------------------------
         self.k_reconstruct = QCheckBox("Estimate plates cut through or occluded")
-        self.k_reconstruct.setToolTip(
-            "Plates are often cut during sectioning, or have their margin hidden "
-            "by an overhanging sidewall.\n\n"
-            "Where the plate spans the sieve tube, its intact area can be "
-            "estimated from how closely it approaches the tube wall, and the "
-            "conductance of the missing pores from the radial pore pattern that "
-            "was measured.\n\n"
-            "The estimate is reported beside the measured k, never instead of it, "
-            "and is refused when less than 75% of the plate is visible or the "
-            "plate does not span the tube.")
         kv.addWidget(self.k_reconstruct)
 
         self.k_show_reconstruction = QCheckBox("    Show the estimated intact plate")
-        self.k_show_reconstruction.setToolTip(
-            "Draw the estimated intact outline over the image and shade the part "
-            "that was cut away or hidden, so you can see how much is being "
-            "estimated and judge whether the extrapolation looks right.")
         self.k_show_reconstruction.toggled.connect(self.reconstruction_view_changed)
         kv.addWidget(self.k_show_reconstruction)
 
         self.k_tilt = QCheckBox("Correct angled (foreshortened) plates")
-        self.k_tilt.setToolTip(
-            "Larger tubes set their plates at an angle, which foreshortens the "
-            "plate and every pore in the image and biases k downward.\n\n"
-            "The angle is estimated from how pore outlines are compressed, then "
-            "cross-checked against the plate outline; a plate square to the viewer "
-            "is left alone.\n\n"
-            "Where the plate is thick relative to its pores, part of each aperture "
-            "is hidden before it is measured, so the corrected k is a lower bound "
-            "and is labelled as one. Plate thickness (lp) drives how far that goes, "
-            "so it is worth measuring rather than assuming.")
         kv.addWidget(self.k_tilt)
 
         self.k_show_tilt = QCheckBox("    Show the plate inclination")
-        self.k_show_tilt.setToolTip(
-            "Draw the hinge the plate is tipped about, the direction it is "
-            "foreshortened along, the measured angle, and a dashed outline of how "
-            "the plate would look face-on.")
         self.k_show_tilt.toggled.connect(self.tilt_view_changed)
         kv.addWidget(self.k_show_tilt)
 
@@ -510,8 +466,10 @@ class ParamsPanel(QWidget):
     def _on_k_toggled(self, on: bool):
         for w in (self.k_length, self.k_thickness, self.k_entrance,
                   self.k_show_contrib, self.k_band_top, self.k_band_mid,
-                  self.k_reconstruct, self.k_tilt):
+                  self.k_band_low, self.k_reconstruct, self.k_tilt):
             w.setEnabled(on)
+        for sw in self._band_swatches:
+            sw.setEnabled(on)
         # A view toggle is only meaningful while the thing it draws is computed.
         self.k_show_reconstruction.setEnabled(on and self.k_reconstruct.isChecked())
         self.k_show_tilt.setEnabled(on and self.k_tilt.isChecked())
@@ -573,16 +531,22 @@ class ParamsPanel(QWidget):
         self.band_colors_changed.emit(self.band_colors())
 
     def _refresh_band_legend(self):
-        """Keep the swatches and their captions in step with the band cut points."""
+        """Keep the swatches and the auto-filled bottom band in step.
+
+        The bottom band is the remainder, so entering a top and middle that sum
+        past 100 would leave it negative; the middle is clamped instead, which
+        keeps the three shares a partition of the pores by construction.
+        """
         top = self.k_band_top.value()
+        if top + self.k_band_mid.value() > 100.0:
+            self.k_band_mid.blockSignals(True)
+            self.k_band_mid.setValue(100.0 - top)
+            self.k_band_mid.blockSignals(False)
         mid = self.k_band_mid.value()
-        low = max(0.0, 100.0 - top - mid)
-        captions = (f"Top {top:g}% of pores", f"Middle {mid:g}%", f"Bottom {low:g}%")
-        for sw, lab, col, cap in zip(self._band_swatches, self._band_labels,
-                                     self._band_colors, captions):
+        self.k_band_low.setValue(max(0.0, 100.0 - top - mid))
+        for sw, col in zip(self._band_swatches, self._band_colors):
             sw.setStyleSheet(
                 f"background:{col.name()};border:1px solid #2A323D;border-radius:3px;")
-            lab.setText(cap)
 
     def show_contributions(self) -> bool:
         """Whether the contribution overlay should be drawn right now."""

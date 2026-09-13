@@ -319,17 +319,34 @@ with density and mean weight measured per normalised-radius band in the observed
 region. The weights come from the same function k uses, so the Sampson setting
 flows through automatically.
 
-**Two gates, both required.** Reconstruction is refused unless the plate really
-spans the tube:
+**Gates.** Reconstruction is refused unless the plate really spans the tube:
 
 | Gate | Limit | Catches |
 |------|-------|---------|
-| Gap uniformity (40th/10th percentile of the gap) | 2.5 | Obliquely sectioned tubes, whose outline dwarfs the plate irregularly |
-| Inset as a fraction of plate radius | 0.25 | A small plate sitting *concentrically* in a large tube, whose gap is uniform but enormous |
+| Plate area as a fraction of tube area | 0.55 refuse, 0.70 warn | A plate too small relative to its tube to be spanning it |
 | Visible fraction | 0.75 | Too little left to model |
 
-Neither of the first two is sufficient alone: a concentric small plate has a
-perfectly uniform gap, and an irregular spanning plate has a small inset.
+Coverage is the gate because it is the only thing that worked. Gap-based
+statistics were tried first and abandoned: the gap ratio explodes when a plate
+hugs its tube wall, and gap spread, perimeter contact and reconstruction
+overshoot all overlap between the good and bad cases. Across 27 reviewed plates
+cut 20% away at six angles, coverage separates them completely:
+
+| | Coverage | Median area error |
+|---|---|---|
+| Reconstructs accurately (19 plates) | 0.73 to 0.94 | within 12% |
+| Reconstructs badly (8 plates) | 0.22 to 0.68 | +16% to +75% |
+
+Because the visible-fraction floor caps how much can be missing, the *observed*
+coverage inherits the separation: at the worst occlusion allowed, an accurate case
+still reads 0.54 or more and a bad one at most 0.51.
+
+> A limitation worth stating: from a partial plate alone, "a spanning plate with a
+> bite out" and "a small plate in an oblique tube" are geometrically the same
+> picture. Coverage works because the visible-fraction floor bounds the ambiguity,
+> not because the two can be told apart directly. Between 0.55 and 0.70 the result
+> is estimated but flagged, and the overlay shows exactly what was extrapolated so
+> it can be judged by eye.
 
 **Calibration.** The thresholds were measured, not chosen. Complete reviewed
 plates were cut by known fractions at six angles and the reconstruction compared
@@ -396,20 +413,24 @@ to a real plate whose pores show no intrinsic alignment:
 | 0.50 | 70° | 0.50 | 72° |
 | 0.34 | 150° | 0.33 | 150° |
 
-**Two gates.** Intrinsically *aligned* pores look exactly like tilt, so a second
-independent measurement must agree: the plate outline, which tilt compresses by
-the same factor in the same direction.
+**Gates.** Only one is a refusal:
 
-| Gate | Limit | Catches |
-|------|-------|---------|
-| Orientation signal, `R` over its uniform expectation | 2.0 | Plates square to the viewer: nothing to measure |
-| Pore vs outline direction | 25° | Intrinsically aligned pores, or a naturally elliptical plate |
-| Pore vs outline ratio | 0.20 | The same |
+| Check | Limit | Behaviour |
+|-------|-------|-----------|
+| Orientation signal, `R` over its uniform expectation | 2.0 | **Refuse**: a plate square to the viewer has nothing to measure |
+| Pore vs outline *direction* | 25°, widened as the outline approaches round | **Warn**: the pores may be intrinsically aligned |
 
-On the reviewed set this refused 5 of 8 plates: two for no signal, three for
-disagreement, including one the microscopist independently confirmed was near
-perpendicular. The three it accepted were angled 46 to 54 degrees, and two of
-those are exactly the plates §7.3 declined as obliquely sectioned.
+The plate outline is the only independent check available and it is weak. Its
+*magnitude* is unusable: a plate is not a circle in its own plane, so its
+projected axis ratio mixes tilt with intrinsic shape, and a reviewed plate with no
+pore signal at all still measured 0.64. Its *direction* is usable only when the
+outline is elliptical enough to have one, so the tolerance widens as the outline
+approaches circular and disappears past 0.90.
+
+Requiring the outline to corroborate was rejecting plates that are visibly angled:
+on one project it turned down every plate the microscopist identified as tilted.
+So a mismatch is now reported as a warning on the result, and the drawn axes let
+it be checked against the image.
 
 **Bore occlusion makes the result a lower bound.** A pore is a channel through a
 plate of thickness `lp`, not a hole in a film, and the channel runs normal to the

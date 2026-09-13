@@ -123,16 +123,48 @@ def test_untilted_plate_reports_no_tilt():
     assert any("random" in n for n in est.notes)
 
 
-def test_intrinsically_aligned_pores_are_not_mistaken_for_tilt():
-    """The failure mode that kills the naive estimator.
+def test_intrinsically_aligned_pores_are_flagged_not_silently_accepted():
+    """Pores all pointing one way look exactly like foreshortening.
 
-    Pores all pointing the same way look exactly like foreshortening, but the
-    plate outline stays round and refuses to corroborate it.
+    The plate outline is the only check available and it is weak, so this is
+    warned about rather than refused. Refusing on it was rejecting plates that
+    are visibly angled: on one reviewed project it turned down every plate the
+    microscopist identified as tilted. The warning has to survive, though, or the
+    estimator would report intrinsic alignment as an angle with no caveat.
     """
     plate, pores = _plate(aligned=True)
     est = estimate_tilt(plate, pores)
-    assert not est.ok
-    assert any("disagree" in n for n in est.notes)
+    assert est.ok                        # reported, with a caveat
+    assert any("WARNING" in n for n in est.notes)
+    assert any("intrinsically aligned" in n for n in est.notes)
+
+
+def test_outline_pointing_the_wrong_way_raises_a_warning():
+    """An elliptical outline whose axis contradicts the pores is a real signal."""
+    plate, pores = _plate(aligned=True)
+    # Squash the outline across the pore alignment, so the two directions clash.
+    # (Squashing *along* it would agree, and correctly raise nothing.)
+    plate = _compress(plate, 0.6, math.radians(40))
+    est = estimate_tilt(plate, pores)
+    assert est.angle_disagreement_deg > 45
+    assert any("WARNING" in n for n in est.notes)
+
+
+def test_an_outline_that_agrees_raises_nothing():
+    plate, pores = _plate(aligned=True)
+    plate = _compress(plate, 0.6, math.radians(130))
+    est = estimate_tilt(plate, pores)
+    assert est.ok
+    assert not any("WARNING" in n for n in est.notes)
+
+
+def test_a_round_outline_says_so_rather_than_pretending_to_corroborate():
+    """A near-circular outline has no defensible major axis to compare against."""
+    plate, pores = _plate()
+    tp, tpores = _tilt_everything(plate, pores, 0.95, math.radians(20))
+    est = estimate_tilt(tp, tpores)
+    if est.ok:
+        assert any("nearly round" in n or "rests on the pores" in n for n in est.notes)
 
 
 def test_too_few_pores_refuses():

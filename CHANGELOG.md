@@ -1,6 +1,51 @@
 # Changelog
 
-## 0.3.1 (unreleased)
+## 0.3.2 (unreleased)
+
+### Fixed
+- **Partial-plate reconstruction was refusing plates it handles well.** The gate
+  used the plate-to-tube gap, expressed as a ratio with the smallest gap in the
+  denominator, which explodes toward infinity as the plate approaches the tube
+  wall. On a project where plates hug their tubes it refused nearly everything,
+  including plates with an obvious bite missing that reconstruct to within 1%.
+
+  Four candidate statistics were tried against ground truth (gap ratio, gap
+  spread, perimeter contact, reconstruction overshoot) and none separated the
+  cases that reconstruct accurately from those that do not. **Plate-to-tube area
+  coverage does**, cleanly: across 27 reviewed plates from two projects, cut 20%
+  away at six angles, everything at 0.73 coverage or above reconstructed to
+  within 12% and everything at 0.68 or below was off by +16% to +75%. Because the
+  visible-fraction floor caps how much can be missing, the observed coverage
+  inherits that separation. Reconstruction now refuses below 0.55 coverage and
+  warns between 0.55 and 0.70.
+- **Angled-plate correction was refusing plates that are visibly tilted.** It
+  required the plate outline to corroborate the pore estimate in both direction
+  and magnitude. The magnitude comparison is invalid: a plate is not a circle in
+  its own plane, so its projected axis ratio mixes tilt with intrinsic shape (a
+  plate with no pore signal at all still measured 0.64). And a near-round outline
+  has no meaningful major axis to compare directions against. The outline is now
+  used for direction only, with a tolerance that widens as it approaches round,
+  and a mismatch warns instead of refusing. On the affected project this accepts
+  the plates the microscopist identified as tilted, at 43 to 60 degrees.
+- **Opening a single image no longer hijacks the open project.** The project
+  stayed attached, so the resume point written on load pointed the project at an
+  unrelated image and reopening the project landed on it.
+
+### Added
+- **Open-document tabs** beneath the action bar, one per open project and per
+  single image, so moving between them is a click. A tab stores only what is
+  needed to reopen, so switching runs the same open path rather than caching
+  images and results in memory. A project tab shows which of its images is open.
+
+### Changed
+- **Contribution bands are one row each**: the colour swatch, a narrow cell for
+  the share, and the band name, so the control is its own legend. The bottom band
+  is filled in from the other two rather than asked for, and the middle clamps so
+  the three always partition the pores. Its colour is selectable like the others.
+- **Removed the hover descriptions** from the conductivity controls. The labels
+  say enough.
+
+## 0.3.1
 
 ### Fixed
 - **Adjusting the sieve plate now re-detects the pores inside it.** Adjusting the
