@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.3.4 (unreleased)
+
+### Fixed
+- **The model ran at native resolution on frames far finer than it was trained
+  on.** A 6144 × 4376 frame at 0.0096 µm/px shows pores ~110 px wide where the
+  network expects ~30; it took 6.6 minutes and found one pore. The model card now
+  records the training pixel size (0.0358 µm/px), and inference downsamples
+  finer images to it and upsamples the probability maps back. The same frame
+  returns 81 pores. This, with the previously invisible progress panel, is what
+  made a folder containing such frames look like "only 8 of 36 analyzed": every
+  image in that folder carries calibration metadata and every one analyzes.
+- **A batch launched from the project picker ran with whatever the analysis
+  panel happened to hold**, before the panel was even on screen. Creating a
+  project or adding images now lands in the working window on the Analyze tab,
+  with the button reading "Analyze N image(s) into <project>"; the run starts
+  when it is pressed. Opening an image or leaving the project drops the pending
+  batch.
+- **Compute conductivity ticked with sieve element length at 0** produced a
+  batch with no k and no explanation. The launch now asks: go back and enter it,
+  or continue without k.
+- **The contribution-band percentage cell** hid its digits under the left
+  border at 64 px; it is 88 px and reads "15 % [swatch] Top band", value first.
+- Batch jobs decoded each image twice (once to analyze, once for the hash and
+  dimensions the result already carried). On 27 MB frames the second decode cost
+  as much as the first.
+- `Cancelled` is a `BaseException`, so a job that wraps each image in
+  `except Exception` cannot log a stop as a failure and run on.
+
+### Changed
+- **Document tabs behave like an editor's.** They start at the left and grow
+  rightward (the platform style had been centring them), can be dragged into a
+  different order, and carry a close × that brightens on hover. Closing or
+  switching away from an image with unsaved corrections asks first: save to the
+  project (or export, for a single image), don't save, or cancel; cancelling
+  leaves the tab and the selection exactly as they were.
+
 ## 0.3.3 (unreleased)
 
 ### Fixed

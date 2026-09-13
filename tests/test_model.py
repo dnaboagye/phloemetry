@@ -110,3 +110,62 @@ def test_missing_model_raises():
     with pytest.raises(ValueError):
         ModelStrategy(model_name=None).detect(
             np.zeros((10, 10), np.uint8), calibration_from_um_per_px(0.02), AnalysisParams())
+
+
+# --------------------------------------------------------------------------- #
+# Inference at the training scale
+# --------------------------------------------------------------------------- #
+def test_fine_images_are_downscaled_to_the_training_scale_for_inference():
+    """A 0.0096 um/px frame shows the network pores 3.7x larger than it knows.
+
+    Inference must run on a resampled image; the probability map that comes
+    back must still be full-resolution so downstream masks match the image.
+    """
+    import numpy as np
+    from phloemetry.core.schema import AnalysisParams, Calibration, CalibrationSource
+    from phloemetry.core.strategy import ModelStrategy
+
+    class Spy:
+        n_channels = 1
+        def __init__(self):
+            self.shapes = []
+        def predict(self, g):
+            self.shapes.append(g.shape)
+            return np.zeros(g.shape, np.float32)
+
+    spy = Spy()
+    strat = ModelStrategy(predictor=spy, train_um_per_px=0.0358)
+    gray = np.full((600, 900), 128, np.uint8)
+    fine = Calibration(um_per_px_x=0.0096, um_per_px_y=0.0096,
+                       source=CalibrationSource.MANUAL_ENTRY)
+    strat.detect(gray, fine, AnalysisParams())
+    assert spy.shapes[-1] == (161, 241)            # 600*0.268, 900*0.268
+
+    native = Calibration(um_per_px_x=0.0358, um_per_px_y=0.0358,
+                         source=CalibrationSource.MANUAL_ENTRY)
+    strat.detect(gray, native, AnalysisParams())
+    assert spy.shapes[-1] == (600, 900)            # within tolerance: untouched
+
+    coarse = Calibration(um_per_px_x=0.08, um_per_px_y=0.08,
+                         source=CalibrationSource.MANUAL_ENTRY)
+    strat.detect(gray, coarse, AnalysisParams())
+    assert spy.shapes[-1] == (600, 900)            # never upscaled
+
+
+def test_model_without_a_card_runs_at_native_resolution(tmp_path):
+    from phloemetry.core.schema import Calibration, CalibrationSource
+    from phloemetry.core.strategy import ModelStrategy
+    strat = ModelStrategy(model_name=str(tmp_path / "model.onnx"))
+    assert strat.training_scale() is None
+    cal = Calibration(um_per_px_x=0.001, um_per_px_y=0.001,
+                      source=CalibrationSource.MANUAL_ENTRY)
+    assert strat._inference_factor(cal) == 1.0
+
+
+def test_bundled_model_card_declares_its_training_scale():
+    import glob, json
+    cards = glob.glob("phloemetry/models/*/model_card.json")
+    assert cards
+    for c in cards:
+        v = json.load(open(c)).get("train_um_per_px")
+        assert v and 0.01 < v < 0.1

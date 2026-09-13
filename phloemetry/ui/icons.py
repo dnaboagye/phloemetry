@@ -421,6 +421,34 @@ def icon_pixmap(name: str, size: int = 26, color: str = "#D7DEE8") -> QPixmap:
     return tool_icon(name, color).pixmap(size, size)
 
 
+def close_image_path(color: str = "#8A94A6") -> str:
+    """Path to a small "x" PNG for a tab's close button, cached like the caret.
+
+    The tab bar carries a stylesheet, and once it does the platform style's own
+    close glyph no longer paints, so the button is invisible unless given an
+    image. Painted at 3x and downscaled so it stays crisp on Retina.
+    """
+    import tempfile
+    from pathlib import Path
+
+    out = Path(tempfile.gettempdir()) / f"phloemetry_close_{color.lstrip('#')}.png"
+    if not out.exists():
+        s, scale = 12, 3
+        pm = QPixmap(s * scale, s * scale)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.scale(scale, scale)
+        pen = QPen(QColor(color), 1.5)
+        pen.setCapStyle(Qt.RoundCap)
+        p.setPen(pen)
+        p.drawLine(3.5, 3.5, 8.5, 8.5)
+        p.drawLine(8.5, 3.5, 3.5, 8.5)
+        p.end()
+        pm.save(str(out), "PNG")
+    return str(out).replace("\\", "/")
+
+
 def caret_image_path(color: str = "#5A626F") -> str:
     """Path to a small down-caret PNG, for a stylesheet ``image: url(...)``.
 

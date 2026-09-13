@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QDockWidget,
     QDialog,
     QFileDialog,
+    QHBoxLayout,
     QFrame,
     QInputDialog,
     QMainWindow,
@@ -81,7 +82,7 @@ from ..core.schema import (
     TubeMeasurement,
 )
 from .canvas import MicrographCanvas, Tool
-from .icons import tool_icon
+from .icons import close_image_path, tool_icon
 from .ribbon import FloatingToolRibbon, NavRibbon, ProgressRibbon
 from .sources import CalibrationPromptDialog, SourcePickerDialog
 from .welcome import ProjectsView, WelcomeView
@@ -168,22 +169,42 @@ class MainWindow(QMainWindow):
         self.doc_tabs.setDrawBase(False)
         self.doc_tabs.setElideMode(Qt.ElideMiddle)
         self.doc_tabs.setUsesScrollButtons(True)
-        self.doc_tabs.hide()                     # nothing open yet
+        # The platform style centres a bare QTabBar's tabs. Photoshop-style tabs
+        # start at the left and grow rightward, so the bar sits in a strip with a
+        # stretch after it: the bar takes only its natural width and the strip
+        # carries the full-width bottom rule.
+        self._doc_tab_strip = QWidget(self)
+        self._doc_tab_strip.setObjectName("DocTabStrip")
+        self._doc_tab_strip.setAttribute(Qt.WA_StyledBackground, True)
+        self._doc_tab_strip.setStyleSheet(
+            "#DocTabStrip{background:#11151C;border-bottom:1px solid #2A323D;}")
+        strip_lay = QHBoxLayout(self._doc_tab_strip)
+        strip_lay.setContentsMargins(6, 4, 6, 0)
+        strip_lay.setSpacing(0)
+        strip_lay.addWidget(self.doc_tabs, 0, Qt.AlignLeft | Qt.AlignBottom)
+        strip_lay.addStretch(1)
+        self._doc_tab_strip.hide()               # nothing open yet
+        close_png = close_image_path("#8A94A6")
+        close_png_hot = close_image_path("#E4E9F0")
         self.doc_tabs.setStyleSheet(
-            "#DocTabs{background:#11151C;border-bottom:1px solid #2A323D;}"
+            "#DocTabs{background:transparent;}"
             "#DocTabs::tab{background:#171C24;color:#8A94A6;border:1px solid #2A323D;"
             "border-bottom:none;border-top-left-radius:6px;border-top-right-radius:6px;"
             "padding:5px 12px;margin-right:2px;max-width:260px;}"
             "#DocTabs::tab:selected{background:#1E2530;color:#E4E9F0;}"
             "#DocTabs::tab:hover{color:#E4E9F0;}"
-            "#DocTabs::close-button{image:none;subcontrol-position:right;}"
+            # The bar's stylesheet suppresses the platform's own close glyph, so
+            # draw one; brighter on hover so it reads as a control.
+            f"#DocTabs::close-button{{image:url({close_png});subcontrol-position:right;"
+            "width:12px;height:12px;margin-left:6px;}"
+            f"#DocTabs::close-button:hover{{image:url({close_png_hot});}}"
         )
         self.doc_tabs.currentChanged.connect(self._on_doc_tab_changed)
         self.doc_tabs.tabCloseRequested.connect(self._on_doc_tab_closed)
         # Set while a tab switch is loading, so the load does not re-enter and
         # create or reselect tabs underneath itself.
         self._switching_doc = False
-        cl.addWidget(self.doc_tabs, 0)
+        cl.addWidget(self._doc_tab_strip, 0)
         cl.addWidget(self.stack, 1)
         self.setCentralWidget(self._central)
         # Right dock column spans the full height (starts at the very top).
@@ -245,7 +266,8 @@ class MainWindow(QMainWindow):
             self.doc_tabs.setTabToolTip(i, key)
         else:
             self.doc_tabs.setTabText(i, title)
-        self.doc_tabs.setVisible(self.doc_tabs.count() > 0)
+        self._doc_tab_strip.setVisible(self.doc_tabs.count() > 0)
+        self._current_doc_key = key
         if self.doc_tabs.currentIndex() != i:
             self._switching_doc = True          # already in the right context
             try:
@@ -253,11 +275,60 @@ class MainWindow(QMainWindow):
             finally:
                 self._switching_doc = False
 
+    def _confirm_leave_current(self, verb: str) -> bool:
+        """Ask before unsaved edits on the open image would be lost.
+
+        Switching or closing a tab reloads whatever is shown next, and the app
+        keeps only one document in memory, so unsaved corrections on the current
+        image would simply vanish. Inside a project the offer is to save to it;
+        for a single image, which has no project, it is to export. Returns False
+        when the user cancels, and the caller leaves everything as it was.
+        """
+        if not self._dirty or self.result is None or self.loaded is None:
+            return True
+        name = Path(self.loaded.path).name
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Unsaved changes")
+        if self.project is not None:
+            box.setText(f"<b>{name}</b> has unsaved corrections.<br><br>"
+                        f"Save them to the project before you {verb}?")
+            save = box.addButton("Save to project", QMessageBox.AcceptRole)
+        else:
+            box.setText(f"<b>{name}</b> has an analysis that has not been exported."
+                        f"<br><br>Export the results before you {verb}?")
+            save = box.addButton("Export results…", QMessageBox.AcceptRole)
+        discard = box.addButton("Don't save", QMessageBox.DestructiveRole)
+        box.addButton("Cancel", QMessageBox.RejectRole)
+        box.setDefaultButton(save)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is save:
+            if self.project is not None:
+                self.save_to_project()
+            else:
+                self.export_results()
+            return not self._dirty              # still dirty means it did not happen
+        if clicked is discard:
+            self._dirty = False
+            return True
+        return False
+
     def _on_doc_tab_changed(self, index: int):
         if self._switching_doc or index < 0:
             return
         data = self.doc_tabs.tabData(index)
         if not data:
+            return
+        if not self._confirm_leave_current("switch"):
+            # Put the selection back on the document that is still open.
+            prev = self._doc_index(self._current_doc_key) if self._current_doc_key else -1
+            if prev >= 0:
+                self._switching_doc = True
+                try:
+                    self.doc_tabs.setCurrentIndex(prev)
+                finally:
+                    self._switching_doc = False
             return
         self._switching_doc = True
         try:
@@ -271,24 +342,36 @@ class MainWindow(QMainWindow):
             else:
                 self._detach_project()
                 self._load_path(data["key"])
+            self._current_doc_key = data["key"]
         finally:
             self._switching_doc = False
 
     def _on_doc_tab_closed(self, index: int):
-        data = self.doc_tabs.tabData(index) or {}
-        was_current = index == self.doc_tabs.currentIndex()
-        self.doc_tabs.removeTab(index)
+        is_current = index == self.doc_tabs.currentIndex()
+        if is_current and not self._confirm_leave_current("close it"):
+            return
+        # Remove quietly: removing the current tab makes Qt select a neighbour
+        # and emit currentChanged, which would load it before this method has
+        # decided what to show.
+        self._switching_doc = True
+        try:
+            self.doc_tabs.removeTab(index)
+        finally:
+            self._switching_doc = False
         if self.doc_tabs.count() == 0:
-            self.doc_tabs.hide()
+            self._doc_tab_strip.hide()
             self._detach_project()
             self.loaded = None
             self.result = None
+            self._dirty = False
+            self._current_doc_key = None
             self.results_panel.set_result(None)
             self.canvas.result = None
             self.show_welcome()
             return
-        self.doc_tabs.setVisible(True)
-        if was_current:
+        self._doc_tab_strip.setVisible(True)
+        if is_current:
+            self._current_doc_key = None        # nothing to fall back to now
             self._on_doc_tab_changed(self.doc_tabs.currentIndex())
 
     def _detach_project(self):
@@ -298,6 +381,7 @@ class MainWindow(QMainWindow):
         point written on load pointed the project at an unrelated image: reopening
         the project landed on it. Single images are their own documents now.
         """
+        self._disarm_batch()
         self.project = None
         self.qc_panel.set_items([])
         self.projects_view.set_active(None)
@@ -561,6 +645,9 @@ class MainWindow(QMainWindow):
         self.stack.installEventFilter(self)
         self._worker = None            # keep a ref so the QThread isn't GC'd mid-run
         self._cal_queue = None         # scale-bar calibration in progress for a batch
+        self._pending_batch = None     # a batch waiting for the user to press Analyze
+        self._dirty = False            # unsaved edits on the image on screen
+        self._current_doc_key = None   # tab key of the document on screen
 
     # ------------------------------------------------------------------ #
     # Annotation save / navigation (bottom-right ribbon, keyed to the QC list)
@@ -702,6 +789,7 @@ class MainWindow(QMainWindow):
         self._open_doc_tab("image", path, Path(path).name)
 
     def _load_path(self, path: str):
+        self._disarm_batch()                       # opening an image is a different job
         try:
             self.loaded = load_image(path)
         except Exception as e:
@@ -709,6 +797,7 @@ class MainWindow(QMainWindow):
             return
         self.result = None
         self.calibration = None
+        self._dirty = False                        # a fresh document, nothing to lose
         self._undo_stack.clear()
         self._redo_stack.clear()
         self._update_undo_actions()
@@ -869,7 +958,47 @@ class MainWindow(QMainWindow):
                 for pl in self.result.plates):
             self.statusBar().showMessage("No plate here was found to be tilted.")
 
+    def _conductivity_inputs_ok(self) -> bool:
+        """Catch "Compute conductivity" ticked with no sieve element length.
+
+        With l at 0 the calculation is silently skipped, so a whole batch would
+        come back without k and without saying why. Ask before starting rather
+        than after.
+        """
+        cp = self.params_panel.params().conductivity
+        if not cp.enabled or cp.is_usable():
+            return True
+        missing = []
+        if cp.sieve_element_length_um <= 0:
+            missing.append("sieve element length (l)")
+        if cp.plate_thickness_um <= 0:
+            missing.append("sieve plate thickness (lp)")
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Conductivity needs a value")
+        box.setText(
+            "Compute conductivity is on, but " + " and ".join(missing) + " is 0, so k "
+            "would not be computed for any image.<br><br>Enter the value under "
+            "<b>Sieve tube-specific conductivity (k)</b>, or continue without k.")
+        fix = box.addButton("Go back and enter it", QMessageBox.AcceptRole)
+        box.addButton("Continue without k", QMessageBox.DestructiveRole)
+        box.setDefaultButton(fix)
+        box.exec()
+        if box.clickedButton() is fix:
+            self._show_tab(self.TAB_ANALYZE)
+            self.params_panel.sec_k.set_open(True)
+            self.params_panel.k_length.setFocus()
+            return False
+        return True
+
     def run_analysis(self):
+        if not self._conductivity_inputs_ok():
+            return
+        if self._pending_batch is not None:
+            project, files = self._pending_batch
+            self._disarm_batch()
+            self._run_project_batch(project, files)
+            return
         if self.loaded is None:
             QMessageBox.information(self, "No image", "Open a micrograph first.")
             return
@@ -1308,6 +1437,7 @@ class MainWindow(QMainWindow):
         return self.result.model_copy(deep=True) if self.result is not None else None
 
     def _push_undo(self):
+        self._dirty = True                  # every edit and every analysis lands here
         self._undo_stack.append(self._snapshot())
         self._redo_stack.clear()
         del self._undo_stack[:-50]          # cap history
@@ -1425,7 +1555,7 @@ class MainWindow(QMainWindow):
                 f"Project '{name.strip()}' is ready at:\n{root}\n\n"
                 "Add images any time: Projects → Add images or folders to project…")
             return
-        self._run_project_batch(project, images)
+        self._arm_batch(project, images)
 
     def add_to_project(self):
         """Add more images or folders to the active project and analyze them.
@@ -1447,7 +1577,35 @@ class MainWindow(QMainWindow):
         if picker.exec() != QDialog.Accepted:
             return
         project.add_sources(picker.sources())
-        self._run_project_batch(project, picker.images())
+        self._arm_batch(project, picker.images())
+
+    def _arm_batch(self, project: Project, files: list[Path]):
+        """Put a batch behind the Analyze button instead of starting it at once.
+
+        A batch launched straight from the project picker ran with whatever the
+        analysis panel happened to hold, and the panel was not even on screen
+        until the working window opened. So the window opens on the Analyze tab
+        first, with the button naming what it will do; the user sets strategy,
+        pore filters and conductivity, then presses it. Loading an image or
+        leaving the project drops the pending batch.
+        """
+        self._pending_batch = (project, list(files))
+        self.show_canvas()
+        self._show_tab(self.TAB_ANALYZE)
+        n = len(files)
+        self.params_panel.analyze_btn.setText(
+            f"Analyze {n} image(s) into {Path(project.root).name}")
+        self._set_analyze_enabled(True)
+        self.statusBar().showMessage(
+            f"{n} image(s) ready. Set the analysis options on the left, then press "
+            "Analyze to start.")
+
+    def _disarm_batch(self):
+        if self._pending_batch is None:
+            return
+        self._pending_batch = None
+        self.params_panel.analyze_btn.setText("Analyze")
+        self._set_analyze_enabled(self.loaded is not None)
 
     def _run_project_batch(self, project: Project, files: list[Path], *,
                            replace_existing: bool = False):
@@ -1494,11 +1652,13 @@ class MainWindow(QMainWindow):
                     # A per-image calibration from the prompt wins; otherwise the
                     # file's own metadata, which the pre-scan confirmed exists.
                     r = analyze_file(f, calibration=cals.get(str(f)), params=params)
-                    img = load_image(f)
+                    # The result already carries the hash and dimensions, so the
+                    # image is not decoded a second time; on 27 MB frames that
+                    # second load cost as much as the first.
                     # Each project save opens its own SQLite connection, so this is
                     # safe on the worker thread.
-                    project.save_calibration(img.sha1, str(f), img.width, img.height,
-                                             r.calibration)
+                    project.save_calibration(r.image_sha1 or f.stem, str(f), r.image_width,
+                                             r.image_height, r.calibration)
                     project.save_result(r)
                     tally["n"] += 1
                 except Exception as e:                       # noqa: BLE001
@@ -1716,9 +1876,8 @@ class MainWindow(QMainWindow):
                     emit(int(idx * 100 / n_files), f"Re-analysing ({idx + 1}/{n_files})")
                     try:
                         r = analyze_file(f, calibration=cals.get(str(f)), params=params)
-                        img = load_image(f)
-                        project.save_calibration(img.sha1, str(f), img.width, img.height,
-                                                 r.calibration)
+                        project.save_calibration(r.image_sha1 or f.stem, str(f), r.image_width,
+                                                 r.image_height, r.calibration)
                         project.save_result(r)               # reviewed resets to False
                         tally["n"] += 1
                     except Exception as e:                   # noqa: BLE001
@@ -1844,6 +2003,7 @@ class MainWindow(QMainWindow):
         self.project.save_calibration(self.loaded.sha1, self.loaded.path,
                                       self.loaded.width, self.loaded.height, self.calibration)
         ann = self.project.save_result(self.result)
+        self._dirty = False
         self.statusBar().showMessage(f"Saved calibration + result to {ann}")
         self._refresh_qc()
 
@@ -1873,6 +2033,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Export failed", f"{type(e).__name__}: {e}")
             return
         QApplication.restoreOverrideCursor()
+        self._dirty = False                 # a single image's export is its save
         QMessageBox.information(self, "Exported", f"Wrote:\n{out}")
 
     def _render_overlay_png(self) -> str | None:
@@ -2030,7 +2191,7 @@ class MainWindow(QMainWindow):
             if self.project is None:
                 return
         self.project.add_sources(picker.sources())
-        self._run_project_batch(self.project, picker.images())
+        self._arm_batch(self.project, picker.images())
 
     def _on_annotate_done(self, res: dict):
         self._refresh_qc()

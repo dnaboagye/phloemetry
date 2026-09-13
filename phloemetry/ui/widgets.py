@@ -383,8 +383,10 @@ class ParamsPanel(QWidget):
             sb.setDecimals(0)
             sb.setSuffix(" %")
             sb.setValue(value)
-            sb.setFixedWidth(64)          # "100 %" and the arrows, nothing more
-            sb.setAlignment(Qt.AlignRight)
+            # Wide enough for "100 %" plus the frame's own padding and the
+            # arrows: at 64 px the digits were pushed under the left border.
+            sb.setFixedWidth(88)
+            sb.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             if not editable:
                 sb.setReadOnly(True)
                 sb.setButtonSymbols(QDoubleSpinBox.NoButtons)
@@ -411,8 +413,10 @@ class ParamsPanel(QWidget):
             sw.clicked.connect(lambda _c=False, idx=i: self._pick_band_color(idx))
             lab = QLabel(caption)
             lab.setStyleSheet("color:#8A94A6;")
-            bgrid.addWidget(sw, i, 0)
-            bgrid.addWidget(box, i, 1)
+            # Value first, then its colour, then what it means: read left to
+            # right as "15 % [swatch] Top band".
+            bgrid.addWidget(box, i, 0)
+            bgrid.addWidget(sw, i, 1)
             bgrid.addWidget(lab, i, 2)
             self._band_swatches.append(sw)
         bgrid.setColumnStretch(2, 1)

@@ -97,6 +97,35 @@ its pore Dice (0.909) is slightly below v1's pore-only 0.929. Both models ship �
 use v1 when only pore accuracy matters, v2 when you want the model to choose the
 tube and plate too.
 
+## Inference at the training scale
+
+A convolutional network's receptive field is fixed in **pixels**, but a
+micrograph's pixel size is set by the microscope. The bundled model was trained
+on crops from micrographs at a median **0.0358 µm/px** (range 0.019 to 0.046);
+at that scale a sieve pore is roughly 30 px across. A frame acquired at
+0.0096 µm/px shows the same pore at ~110 px, a shape the network has never seen.
+Measured on a 6144 × 4376 frame at that pixel size, native-resolution inference
+took 6.6 minutes and returned **one** pore.
+
+So `ModelStrategy` reads `train_um_per_px` from the model's `model_card.json`
+and, when the image is finer than that by more than 1.5×, downsamples it to the
+training scale (area interpolation) before inference, then upsamples the
+probability maps back to full resolution so every downstream mask matches the
+image. The same frame then returns 81 pores. Coarser images are never upscaled:
+that adds pixels, not information. A model without a card, or without the field,
+runs at native resolution as before.
+
+Two consequences worth knowing:
+
+- **Record the scale when you train.** `train_um_per_px` is the median pixel
+  size of the source micrographs in `dataset_dir`; write it into the card of any
+  new model, or inference on fine-scale material will silently degrade.
+- **Inference is no longer the bottleneck on large frames; post-processing is.**
+  Watershed, region cleaning and per-pore measurement still run on the full
+  27 MP map. The 6144 × 4376 frame took 353 s after this change, against 396 s
+  before, and the classical strategy is in the same range on the same frame.
+  Frames that size are unusual; this is documented rather than optimised.
+
 ## Data contract
 
 The trainer reads a dataset from `phloemetry dataset` (see

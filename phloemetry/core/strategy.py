@@ -9,10 +9,14 @@ the pipeline turns into calibrated measurements.
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
+import cv2
 import numpy as np
 
 #: Optional progress sink: ``progress(percent_0_to_100, phase_label)``.
@@ -125,9 +129,51 @@ class ModelStrategy(DetectionStrategy):
 
     name = DetectionStrategyName.MODEL
 
-    def __init__(self, model_name: Optional[str] = None, predictor=None):
+    #: Resample only when the image is finer than the training scale by more
+    #: than this factor. Small mismatches are within what the network tolerates;
+    #: a 3.7x mismatch (0.0096 vs 0.0358 um/px) made pores ~110 px wide where
+    #: it expects ~30, took 6.6 minutes per 6144x4376 frame, and found one pore.
+    RESAMPLE_TRIGGER = 1.5
+    MIN_SIDE_PX = 64
+
+    def __init__(self, model_name: Optional[str] = None, predictor=None,
+                 train_um_per_px: Optional[float] = None):
         self.model_name = model_name
         self._predictor = predictor
+        self._train_um_per_px = train_um_per_px
+
+    def training_scale(self) -> Optional[float]:
+        """The pixel size (um/px) the model was trained at, or None if unknown.
+
+        Read from ``model_card.json`` beside the model. A model without one is
+        run at native resolution, as before.
+        """
+        if self._train_um_per_px is not None:
+            return self._train_um_per_px
+        if not self.model_name:
+            return None
+        card = Path(self.model_name).with_name("model_card.json")
+        try:
+            v = json.loads(card.read_text(encoding="utf-8")).get("train_um_per_px")
+            self._train_um_per_px = float(v) if v else None
+        except (OSError, ValueError, TypeError):
+            self._train_um_per_px = None
+        return self._train_um_per_px
+
+    def _inference_factor(self, cal: Calibration) -> float:
+        """Scale to apply to the image before inference: 1.0 means run as is.
+
+        A CNN's receptive field is fixed in pixels, so a micrograph at a much
+        finer pixel size shows the network pores far larger than any it was
+        trained on. Downscaling to the training scale restores the geometry it
+        knows, and cuts the work by the square of the factor. Coarser images
+        are not upscaled: that adds pixels, not information.
+        """
+        scale = self.training_scale()
+        if not scale or not cal or not cal.um_per_px_x or cal.um_per_px_x <= 0:
+            return 1.0
+        factor = cal.um_per_px_x / scale
+        return factor if factor < 1.0 / self.RESAMPLE_TRIGGER else 1.0
 
     def _get_predictor(self):
         if self._predictor is not None:
@@ -147,15 +193,34 @@ class ModelStrategy(DetectionStrategy):
         predictor = self._get_predictor()
         pre = preprocessing.preprocess(gray_roi, params.preprocessing, cal)
 
+        # Run at the training scale when the image is much finer than it.
+        h, w = gray_roi.shape[:2]
+        factor = self._inference_factor(cal)
+        if factor < 1.0:
+            nh = max(self.MIN_SIDE_PX, int(round(h * factor)))
+            nw = max(self.MIN_SIDE_PX, int(round(w * factor)))
+            run_img = cv2.resize(gray_roi, (nw, nh), interpolation=cv2.INTER_AREA)
+            report(20, f"Running model at training scale (x{factor:.2f})")
+        else:
+            run_img = gray_roi
+            report(20, "Running model")
+
         # Multi-region models expose predict_all -> (C, H, W) with C >= 3.
-        report(20, "Running model")
         n_ch = getattr(predictor, "n_channels", 1)
         if n_ch >= 3 and hasattr(predictor, "predict_all"):
-            chans = predictor.predict_all(gray_roi)
+            chans = predictor.predict_all(run_img)
             pore_prob, plate_prob, tube_prob = chans[0], chans[1], chans[2]
         else:
-            pore_prob = predictor.predict(gray_roi)
+            pore_prob = predictor.predict(run_img)
             plate_prob = tube_prob = None
+
+        if run_img is not gray_roi:
+            # Back to full resolution so every downstream mask matches the image.
+            up = lambda m: cv2.resize(np.asarray(m, np.float32), (w, h),
+                                      interpolation=cv2.INTER_LINEAR)
+            pore_prob = up(pore_prob)
+            plate_prob = up(plate_prob) if plate_prob is not None else None
+            tube_prob = up(tube_prob) if tube_prob is not None else None
 
         # --- Tube: learned channel first, classical clustering as fallback ---
         report(50, "Finding sieve tube")
