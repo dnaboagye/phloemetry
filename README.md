@@ -81,9 +81,17 @@ project*, *Analyze a single image*, or *Analyze images into a project*, with
 your recent projects underneath. Most work is project-shaped — a set of
 micrographs analyzed, reviewed and exported together — so that is the front door.
 Starting a project asks for its name, where it lives, and then the images: any
-mix of individual files and folders, chosen in one place. More can be added at
-any time from *Projects → Add images or folders to project…*; images already
-analyzed are left as they are.
+mix of individual files and folders, chosen in one place. The working window then
+opens on the **Analyze** tab so the strategy, pore filters and conductivity
+inputs can be set first; the button reads *Analyze N image(s) into <project>*
+and the run starts when it is pressed. More images can be added at any time from
+*Projects → Add images or folders to project…*; images already analyzed are left
+as they are.
+
+Open projects and single images each get a **document tab** above the canvas,
+left to right in the order opened. Tabs can be dragged into a different order and
+closed from their ×. Closing or switching away from an image with unsaved
+corrections asks whether to save them first.
 
 Micrographs that carry no pixel-size metadata are noticed before a batch starts.
 The app asks once how to calibrate them — enter the pixel size, or draw the
