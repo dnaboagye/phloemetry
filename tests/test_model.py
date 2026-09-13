@@ -232,13 +232,55 @@ def test_choose_tube_hulls_the_learned_tube_when_no_wall_cell(monkeypatch):
     assert out.sum() > learned_tube.sum()                                       # the bite is filled
 
 
-def test_default_region_model_lends_v21_to_v1_and_nothing_to_itself():
-    from phloemetry.core.strategy import default_region_model
-    from phloemetry.paths import bundled_models
-    names = {m["name"]: m["path"] for m in bundled_models()}
-    assert "Desmond_unet_v1" in names and "Desmond_unet_v2.1" in names
-    assert default_region_model(names["Desmond_unet_v1"]).endswith("Desmond_unet_v2.1/model.onnx")
-    assert default_region_model(names["Desmond_unet_v2.1"]) is None
+def test_model_profiles_v2_borrows_v21_regions_and_v1_is_classical():
+    """The cards decide: v2 names v2.1 as its region companion, v1 names none,
+    and v2.1 itself is shipped hidden (it only serves v2)."""
+    from phloemetry.core.strategy import get_strategy, model_profile, region_model_for
+    from phloemetry.core.schema import AnalysisParams, DetectionStrategyName
+    from phloemetry.paths import bundled_models, bundled_model_path
+    listed = [m["name"] for m in bundled_models()]
+    assert listed == ["Desmond_unet_v1", "Desmond_unet_v2"]
+    assert "Desmond_unet_v2.1" in [m["name"] for m in bundled_models(include_hidden=True)]
+    v1, v2 = bundled_model_path("Desmond_unet_v1"), bundled_model_path("Desmond_unet_v2")
+    assert region_model_for(v2).endswith("Desmond_unet_v2.1/model.onnx")
+    assert region_model_for(v1) is None
+    assert region_model_for(bundled_model_path("Desmond_unet_v2.1")) is None
+    assert model_profile(v1)["regions"] == "classical"
+    assert model_profile(v2)["plate"] == "pore_hull"
+    p = AnalysisParams(strategy=DetectionStrategyName.MODEL, model_name=v1)
+    assert not get_strategy(p).uses_region_model()
+    p = AnalysisParams(strategy=DetectionStrategyName.MODEL, model_name=v2)
+    assert get_strategy(p).uses_region_model()
+
+
+def test_learned_plate_is_only_an_anchor_the_plate_is_the_hull_of_pores():
+    """A 3-channel model's plate channel is not the plate: the plate is the
+    convex hull of the pores clipped to the tube, and lies inside the tube."""
+    import cv2
+    import numpy as np
+    from phloemetry.core.schema import AnalysisParams, Calibration, CalibrationSource
+    from phloemetry.core.strategy import ModelStrategy
+    shape = (240, 240)
+    yy, xx = np.mgrid[0:240, 0:240]
+    tube = ((xx - 120) ** 2 + (yy - 120) ** 2 <= 100 ** 2).astype(np.float32)
+    pores = np.zeros(shape, np.float32)
+    for cx, cy in ((90, 90), (150, 90), (90, 150), (150, 150), (120, 120)):
+        pores[(xx - cx) ** 2 + (yy - cy) ** 2 <= 8 ** 2] = 1.0
+    # A wrong plate channel: a wide band sticking out of the tube.
+    plate = ((yy >= 60) & (yy <= 180)).astype(np.float32)
+    class Three:
+        n_channels = 3
+        def predict_all(self, g): return np.stack([pores, plate, tube])
+    cal = Calibration(um_per_px_x=0.05, um_per_px_y=0.05, source=CalibrationSource.MANUAL_ENTRY)
+    out = ModelStrategy(predictor=Three()).detect(np.full(shape, 120, np.uint8), cal, AnalysisParams())
+    assert out.plates
+    det = out.plates[0]
+    assert not (det.plate_mask & ~det.tube_mask).any()            # plate inside tube
+    assert det.plate_mask.sum() < 0.5 * plate.sum()               # not the learned band
+    cnts, _ = cv2.findContours(det.plate_mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    c = max(cnts, key=cv2.contourArea)
+    assert cv2.contourArea(c) / cv2.contourArea(cv2.convexHull(c)) > 0.98
+    assert not ((det.pore_labels > 0) & ~det.plate_mask).any()    # pores inside plate
 
 
 def test_pore_only_model_skips_the_oversplit_merge_but_multichannel_keeps_it(monkeypatch):

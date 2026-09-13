@@ -7,12 +7,13 @@ of the canvas once analysis runs and can be dragged anywhere within the window.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QSize, Qt, Signal
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QProgressBar,
     QPushButton,
     QToolButton,
@@ -30,6 +31,10 @@ class FloatingToolRibbon(QFrame):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(6, 4, 10, 4)
         lay.setSpacing(2)
+        # Always exactly as wide as its tools: the labels under the glyphs take
+        # their width from the app stylesheet, which lands after construction,
+        # and a frame sized before that clipped the last tool.
+        lay.setSizeConstraint(QLayout.SetFixedSize)
 
         self._handle = QLabel("⠿")
         self._handle.setStyleSheet("color:#8A94A6;font-size:16px;")
@@ -41,19 +46,53 @@ class FloatingToolRibbon(QFrame):
         lay.addWidget(title)
         self._lay = lay
         self._drag_offset: QPoint | None = None
+        parent.installEventFilter(self)
 
-    def add_action(self, action: QAction) -> QToolButton:
+    def add_action(self, action: QAction, label: str | None = None) -> QToolButton:
+        """Add a tool: its glyph with its name underneath.
+
+        A row of bare glyphs made the region tools (tube, plate, intact plate)
+        indistinguishable at a glance; the word under each settles it. ``label``
+        is the short name shown; the action's own text stays the tooltip.
+        """
         btn = QToolButton()
         btn.setDefaultAction(action)
+        if label:
+            action.setIconText(label)
+        btn.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
         btn.setIconSize(QSize(22, 22))
         btn.setAutoRaise(True)
+        btn.setStyleSheet("QToolButton{font-size:10px;padding:2px 4px;min-width:44px;}")
         self._lay.addWidget(btn)
+        self.adjustSize()
         return btn
 
     def place_top_right(self, margin: int = 14):
+        self._lay.activate()
         self.adjustSize()
         p = self.parent()
         self.move(max(margin, p.width() - self.width() - margin), margin)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._keep_inside()
+
+    def eventFilter(self, obj, event):
+        # The canvas narrows when the side panel takes its width, after the
+        # ribbon was placed against the old edge.
+        if obj is self.parent() and event.type() == QEvent.Resize:
+            self._keep_inside()
+        return super().eventFilter(obj, event)
+
+    def _keep_inside(self, margin: int = 14):
+        """Stay within the canvas: grown after placement, or the canvas shrank."""
+        p = self.parent()
+        if p is None or p.width() <= 0:
+            return
+        x = min(self.x(), p.width() - self.width() - margin)
+        y = min(self.y(), max(0, p.height() - self.height()))
+        if (x, y) != (self.x(), self.y()):
+            self.move(max(0, x), max(0, y))
 
     # ---- dragging (anywhere on the frame that isn't a button) ---- #
     def mousePressEvent(self, event):

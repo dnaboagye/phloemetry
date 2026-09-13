@@ -14,5 +14,10 @@
   "best_val_dice": 0.9287,
   "dataset_dir": "Sample Measurements",
   "train_um_per_px": 0.0358,
-  "train_um_per_px_note": "Median pixel size of the source micrographs in dataset_dir (9 images, range 0.0193-0.0465 um/px). Inference resamples finer images to this scale; see docs/ML.md."
+  "train_um_per_px_note": "Median pixel size of the source micrographs in dataset_dir (9 images, range 0.0193-0.0465 um/px). Inference resamples finer images to this scale; see docs/ML.md.",
+  "profile": {
+    "regions": "classical",
+    "plate": "pore_hull"
+  },
+  "profile_note": "As in Phloemetry 0.2.0: pores from this model, the sieve tube from the classical closed-wall-cell / pore-cluster route, the plate as the convex hull of the pores clipped to the tube."
 }

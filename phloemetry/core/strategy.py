@@ -116,12 +116,21 @@ class ClassicalStrategy(DetectionStrategy):
 class ModelStrategy(DetectionStrategy):
     """Trained-model detection (Phase 3).
 
-    A predictor produces per-pixel probability maps. For the multi-region model
-    (``[pore, plate, tube]``, Desmond_unet_v2) the **tube and plate are taken
-    directly from the model**, so the tube geometry is learned rather than
-    borrowed from the classical clustering. For a pore-only model (Desmond_unet_v1
-    or an injected 1-channel predictor) the tube/plate fall back to the classical
-    pore-clustering, exactly as before — so both model versions keep working.
+    A predictor produces per-pixel probability maps; what is done with them is
+    set by the model's **profile** (``model_card.json`` → ``"profile"``, see
+    :func:`model_profile`):
+
+    * ``regions``: ``"classical"`` finds the sieve tube from the pore cluster
+      alone, as Phloemetry 0.2.0 did (Desmond_unet_v1); the name of a bundled
+      multi-region model (``Desmond_unet_v2`` names ``Desmond_unet_v2.1``) runs
+      that model as a companion and takes the tube from its plate and tube
+      channels (:meth:`choose_tube`). A 3-channel primary uses its own channels.
+    * ``plate``: ``"pore_hull"`` (default) is the convex hull of the detected
+      pores clipped to the tube, the construction the reviewed plates match and
+      the Adjust Tube route uses; ``"learned"`` takes the plate channel instead.
+
+    Whatever the profile, the containment rule holds: the plate lies inside the
+    tube and the pores inside the plate.
 
     ``model_name`` is the path to a trained ``.onnx`` model. A predictor may also
     be injected directly (used by tests and custom detectors).
@@ -142,16 +151,24 @@ class ModelStrategy(DetectionStrategy):
 
     def __init__(self, model_name: Optional[str] = None, predictor=None,
                  train_um_per_px: Optional[float] = None,
-                 region_model: Optional[str] = None, region_predictor=None):
+                 region_model: Optional[str] = None, region_predictor=None,
+                 profile: Optional[dict] = None):
         self.model_name = model_name
         self._predictor = predictor
         self._train_um_per_px = train_um_per_px
         # A second, multi-region model that supplies the plate and tube channels
-        # when the primary model is pore-only (v1). v1 is the better pore
-        # detector; the classical tube it fell back on under-sized the tube by
-        # half on the reviewed set, so it now borrows the learned regions.
+        # when the primary model is pore-only (v2 = v1's pores + v2.1's regions).
+        # v1 is the better pore detector; the classical tube it fell back on
+        # under-sized the tube by half on the reviewed set.
         self.region_model = region_model
         self._region_predictor = region_predictor
+        self.profile = dict(DEFAULT_PROFILE, **(profile or {}))
+
+    def uses_region_model(self) -> bool:
+        """Whether the profile asks for a companion region model (or one was injected)."""
+        if self._region_predictor is not None:
+            return True
+        return bool(self.region_model) and self.profile.get("regions") not in (None, "classical")
 
     def _get_region_predictor(self):
         if self._region_predictor is not None:
@@ -277,7 +294,7 @@ class ModelStrategy(DetectionStrategy):
         else:
             pore_prob = predictor.predict(run_img)
             plate_prob = tube_prob = None
-            region = self._get_region_predictor()
+            region = self._get_region_predictor() if self.uses_region_model() else None
             if region is not None:
                 # Companion model for the regions, run at its own training scale.
                 rs = self._region_training_scale()
@@ -329,13 +346,18 @@ class ModelStrategy(DetectionStrategy):
             pore_params = pore_params.model_copy(update={"merge_oversplit": False})
         pore_labels = pore_ops.pores_from_probability(pore_prob, tube_mask, cal, pore_params)
 
-        # --- Plate: learned channel (clipped to tube) first, hull of pores fallback ---
+        # --- Plate ---
+        # Default: the convex hull of the pores, clipped to the tube. That is the
+        # shape the reviewed plates have and what the Adjust Tube route builds;
+        # v2.1's learned plate channel followed the wrong outline (the same fault
+        # its raw tube had), so it is used only to anchor the tube above. A card
+        # may still ask for the learned plate with ``"plate": "learned"``.
         plate_mask = None
-        if plate_prob is not None:
-            learned_plate = segmentation.clean_region_mask(
+        if self.profile.get("plate") == "learned" and plate_prob is not None:
+            learned = segmentation.clean_region_mask(
                 (plate_prob >= 0.5) & tube_mask, cal, min_area_um2=4.0)
-            if learned_plate is not None:
-                plate_mask = learned_plate & tube_mask
+            if learned is not None:
+                plate_mask = learned & tube_mask
         if plate_mask is None or not plate_mask.any():
             plate_mask = segmentation.convex_hull_mask(pore_labels > 0) & tube_mask
         if not plate_mask.any():
@@ -345,28 +367,50 @@ class ModelStrategy(DetectionStrategy):
         return DetectionOutput(plates=[det], tubes=[tube_mask], preprocessed=pre)
 
 
-def default_region_model(primary: Optional[str]) -> Optional[str]:
-    """The bundled multi-region model to lend plate/tube channels to a pore-only model."""
+#: What a model without a card (or a card without a profile) does: the
+#: 0.2.0 route. A browsed custom model therefore behaves like v1.
+DEFAULT_PROFILE = {"regions": "classical", "plate": "pore_hull"}
+
+
+def model_profile(model_name: Optional[str]) -> dict:
+    """The detection profile declared in the model's card, over the defaults."""
+    if not model_name:
+        return dict(DEFAULT_PROFILE)
     try:
-        from ..paths import bundled_models
+        from ..paths import model_card
+        prof = model_card(model_name).get("profile") or {}
+    except Exception:                       # noqa: BLE001
+        prof = {}
+    return dict(DEFAULT_PROFILE, **{k: v for k, v in prof.items() if v is not None})
+
+
+def region_model_for(model_name: Optional[str]) -> Optional[str]:
+    """Path of the companion region model the profile names, or None.
+
+    The name is looked up among the bundled models (hidden ones included, which
+    is how v2.1 is shipped); a path is accepted as is.
+    """
+    regions = model_profile(model_name).get("regions")
+    if not regions or regions == "classical":
+        return None
+    if Path(str(regions)).suffix.lower() == ".onnx":
+        cand = Path(str(regions))
+        if not cand.is_absolute() and model_name:
+            cand = Path(model_name).parent / cand
+        return str(cand) if cand.exists() else None
+    try:
+        from ..paths import bundled_model_path
     except Exception:                       # noqa: BLE001
         return None
-    prim = str(Path(primary).resolve()) if primary else None
-    for m in bundled_models():
-        if prim and str(Path(m["path"]).resolve()) == prim:
-            continue
-        card = Path(m["path"]).with_name("model_card.json")
-        try:
-            chans = json.loads(card.read_text(encoding="utf-8")).get("output_channels") or []
-        except (OSError, ValueError):
-            chans = []
-        if len(chans) >= 3:
-            return m["path"]
-    return None
+    path = bundled_model_path(str(regions))
+    if path and model_name and Path(path).resolve() == Path(model_name).resolve():
+        return None
+    return path
 
 
 def get_strategy(params: AnalysisParams) -> DetectionStrategy:
     if params.strategy == DetectionStrategyName.MODEL:
         return ModelStrategy(params.model_name,
-                             region_model=default_region_model(params.model_name))
+                             region_model=region_model_for(params.model_name),
+                             profile=model_profile(params.model_name))
     return ClassicalStrategy()

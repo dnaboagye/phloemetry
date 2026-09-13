@@ -84,7 +84,7 @@ Starting a project asks for its name, where it lives, and then the images: any
 mix of individual files and folders, chosen in one place. The working window then
 opens on the **Analyze** tab so the strategy, pore filters and conductivity
 inputs can be set first; the button reads *Analyze N image(s) into <project>*
-and the run starts when it is pressed. Two models are built in: **Desmond_unet_v1** (pores; tube and plate from the classical pass) and **Desmond_unet_v2.1** (pores, plate and tube learned together; better outlines, and what partial-plate reconstruction should be run with). More images can be added at any time from
+and the run starts when it is pressed. Two models are built in: **Desmond_unet_v1** (as in 0.2.0: learned pores; tube and plate from the classical pass) and **Desmond_unet_v2** (the same pores, with the sieve tube anchored by a bundled multi-region companion, the plate as the convex hull of the pores, plate-inside-tube and pores-inside-plate enforced, and the tilt correction and cut-away reconstruction; the one to use). More images can be added at any time from
 *Projects → Add images or folders to project…*; images already analyzed are left
 as they are.
 

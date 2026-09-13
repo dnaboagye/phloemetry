@@ -72,3 +72,46 @@ def test_edge_exclusion_toggle(loaded_from_synthetic, synthetic_calibration):
     result = analyze_array(loaded_from_synthetic, synthetic_calibration, params)
     # With exclusion off, no pore should be marked excluded for the edge reason.
     assert all(p.exclude_reason != "edge-touching (partial)" for p in result.pores)
+
+
+def test_pipeline_reports_k_with_and_without_the_entrance_term_and_keeps_pores_in_plate():
+    """Both k figures are filled; a pore centred outside the plate is excluded."""
+    import numpy as np
+    from phloemetry.core import pipeline
+    from phloemetry.core.imageio import LoadedImage
+    from phloemetry.core.schema import (AnalysisParams, Calibration, CalibrationSource,
+                                        ConductivityParams)
+    from phloemetry.core.strategy import DetectionOutput, PlateDetection
+    shape = (200, 200)
+    yy, xx = np.mgrid[0:200, 0:200]
+    tube = (xx - 100) ** 2 + (yy - 100) ** 2 <= 90 ** 2
+    plate = (xx - 100) ** 2 + (yy - 100) ** 2 <= 40 ** 2
+    labels = np.zeros(shape, np.int32)
+    labels[(xx - 90) ** 2 + (yy - 100) ** 2 <= 6 ** 2] = 1        # inside the plate
+    labels[(xx - 110) ** 2 + (yy - 100) ** 2 <= 6 ** 2] = 2       # inside the plate
+    labels[(xx - 170) ** 2 + (yy - 100) ** 2 <= 6 ** 2] = 3       # in the tube, off the plate
+
+    class Fixed:
+        def detect(self, gray, cal, params, progress=None):
+            return DetectionOutput(plates=[PlateDetection(plate_mask=plate, tube_mask=tube,
+                                                          pore_labels=labels)],
+                                   tubes=[tube], preprocessed=gray)
+    orig = pipeline.get_strategy
+    pipeline.get_strategy = lambda params: Fixed()
+    try:
+        img = np.full(shape, 128, np.uint8)
+        loaded = LoadedImage(path="synthetic.png", gray=img, sha1="0" * 40)
+        cal = Calibration(um_per_px_x=0.05, um_per_px_y=0.05, source=CalibrationSource.MANUAL_ENTRY)
+        params = AnalysisParams(conductivity=ConductivityParams(
+            enabled=True, sieve_element_length_um=200.0, plate_thickness_um=0.19))
+        params.pores.min_area_um2 = 0.0
+        params.pores.exclude_edge = False
+        res = pipeline.analyze_array(loaded, cal, params)
+    finally:
+        pipeline.get_strategy = orig
+    pl = res.plates[0]
+    assert pl.conductivity_k_um2 is not None and pl.conductivity_k_plain_um2 is not None
+    assert pl.conductivity_k_um2 < pl.conductivity_k_plain_um2      # the entrance term lowers k
+    outside = [p for p in res.pores if p.exclude_reason == "outside plate"]
+    assert len(outside) == 1 and outside[0].excluded
+    assert sum(1 for p in res.pores if not p.excluded) == 2

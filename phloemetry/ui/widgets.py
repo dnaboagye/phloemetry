@@ -119,6 +119,18 @@ class CollapsibleSection(QWidget):
         self.content.setVisible(open_)
 
 
+#: How each calibration source reads in the panel: the enum values are
+#: file-format names, not something to show a reviewer.
+_CAL_SOURCE_TEXT = {
+    CalibrationSource.MANUAL_SCALEBAR: "the drawn scale bar",
+    CalibrationSource.MANUAL_ENTRY: "manual entry",
+    CalibrationSource.FEI_METADATA: "FEI/Thermo metadata",
+    CalibrationSource.OME_METADATA: "OME-TIFF metadata",
+    CalibrationSource.IMAGEJ_METADATA: "ImageJ metadata",
+    CalibrationSource.RESOLUTION_TAG: "the TIFF resolution tag",
+}
+
+
 class CalibrationPanel(QWidget):
     scalebar_tool_requested = Signal()
     manual_um_per_px_applied = Signal(float)
@@ -200,8 +212,11 @@ class CalibrationPanel(QWidget):
             self.current.setText("Not calibrated")
             return
         unc = f" ±{cal.rel_uncertainty*100:.1f}%" if cal.rel_uncertainty else ""
+        origin = _CAL_SOURCE_TEXT.get(cal.source, cal.source.value.replace("_", " "))
         self.current.setText(
-            f"{cal.um_per_px:.5g} µm/px{unc}\nsource: {cal.source.value}")
+            f"Calibration: {cal.um_per_px:.4g} µm/px{unc}\n"
+            f"<span style='color:#8A94A6;font-weight:400;'>from {origin}</span>")
+        self.current.setTextFormat(Qt.RichText)
         # Expand the method that produced the current calibration.
         target = {CalibrationSource.MANUAL_SCALEBAR: self.sec_bar,
                   CalibrationSource.MANUAL_ENTRY: self.sec_manual}.get(cal.source, self.sec_meta)
@@ -354,17 +369,12 @@ class ParamsPanel(QWidget):
         kform.addRow("Sieve plate thickness (lp)", self.k_thickness)
         kv.addLayout(kform)
 
-        # Sampson entrance/exit resistance. Changes k by roughly a third, so it
-        # is a labelled choice rather than a hidden default.
-        self.k_entrance = QCheckBox("Include pore entrance resistance (Sampson)")
-        # On by default. At a sub-micron lp the entrance term is the larger part
-        # of the per-pore denominator (71% at lp = 0.2 um for a typical pore), so
-        # leaving it out overstates the plate term roughly 3.5-fold.
-        self.k_entrance.setChecked(True)
-        kv.addWidget(self.k_entrance)
+        # No entrance-term switch: k is always reported both with and without
+        # the Sampson term under Results, so there is nothing to choose here.
 
         # --- contribution display (view only; no effect on the numbers) ------
         self.k_show_contrib = QCheckBox("Show each pore's contribution to k")
+        self.k_show_contrib.setToolTip("By pore count")
         self.k_show_contrib.toggled.connect(self.contribution_view_changed)
         kv.addWidget(self.k_show_contrib)
 
@@ -384,8 +394,8 @@ class ParamsPanel(QWidget):
             sb.setSuffix(" %")
             sb.setValue(value)
             # Wide enough for "100 %" plus the frame's own padding and the
-            # arrows: at 64 px the digits were pushed under the left border.
-            sb.setFixedWidth(88)
+            # themed arrows: at 88 px the "%" sat under the buttons.
+            sb.setFixedWidth(104)
             sb.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             if not editable:
                 sb.setReadOnly(True)
@@ -405,21 +415,19 @@ class ParamsPanel(QWidget):
         bgrid.setVerticalSpacing(4)
         self._band_swatches: list[QPushButton] = []
         for i, (box, caption) in enumerate(zip(
-                self._band_boxes,
-                ("Top band, by pore count", "Middle band", "Bottom band"))):
+                self._band_boxes, ("Top band", "Middle band", "Bottom band"))):
             sw = QPushButton()
             sw.setFixedSize(26, 16)
             sw.setCursor(Qt.PointingHandCursor)
             sw.clicked.connect(lambda _c=False, idx=i: self._pick_band_color(idx))
             lab = QLabel(caption)
             lab.setStyleSheet("color:#8A94A6;")
-            # Value first, then its colour, then what it means: read left to
-            # right as "15 % [swatch] Top band".
-            bgrid.addWidget(box, i, 0)
-            bgrid.addWidget(sw, i, 1)
-            bgrid.addWidget(lab, i, 2)
+            # What it is, then its share, then its colour: "Top band  15 %  [swatch]".
+            bgrid.addWidget(lab, i, 0)
+            bgrid.addWidget(box, i, 1)
+            bgrid.addWidget(sw, i, 2)
             self._band_swatches.append(sw)
-        bgrid.setColumnStretch(2, 1)
+        bgrid.setColumnStretch(3, 1)
         kv.addLayout(bgrid)
 
         for sb in (self.k_band_top, self.k_band_mid):
@@ -452,7 +460,7 @@ class ParamsPanel(QWidget):
         self._k_debounce.setSingleShot(True)
         self._k_debounce.setInterval(250)
         self._k_debounce.timeout.connect(self.conductivity_changed)
-        for cb in (self.k_enabled, self.k_entrance, self.k_reconstruct, self.k_tilt):
+        for cb in (self.k_enabled, self.k_reconstruct, self.k_tilt):
             cb.toggled.connect(lambda _v: self._k_debounce.start())
         for sb in (self.k_length, self.k_thickness, self.k_band_top, self.k_band_mid):
             sb.valueChanged.connect(lambda _v: self._k_debounce.start())
@@ -468,7 +476,7 @@ class ParamsPanel(QWidget):
         # No trailing stretch: the Analyze tab container owns the spacing.
 
     def _on_k_toggled(self, on: bool):
-        for w in (self.k_length, self.k_thickness, self.k_entrance,
+        for w in (self.k_length, self.k_thickness,
                   self.k_show_contrib, self.k_band_top, self.k_band_mid,
                   self.k_band_low, self.k_reconstruct, self.k_tilt):
             w.setEnabled(on)
@@ -496,7 +504,7 @@ class ParamsPanel(QWidget):
         """
         if cp is None:
             return
-        widgets = (self.k_enabled, self.k_length, self.k_thickness, self.k_entrance,
+        widgets = (self.k_enabled, self.k_length, self.k_thickness,
                    self.k_band_top, self.k_band_mid, self.k_reconstruct, self.k_tilt)
         blocked = [(w, w.blockSignals(True)) for w in widgets]
         try:
@@ -505,7 +513,6 @@ class ParamsPanel(QWidget):
                 self.k_length.setValue(cp.sieve_element_length_um)
             if cp.plate_thickness_um > 0:
                 self.k_thickness.setValue(cp.plate_thickness_um)
-            self.k_entrance.setChecked(bool(getattr(cp, "entrance_correction", False)))
             self.k_band_top.setValue(getattr(cp, "contribution_top_pct", 15.0))
             self.k_band_mid.setValue(getattr(cp, "contribution_mid_pct", 60.0))
             self.k_reconstruct.setChecked(bool(getattr(cp, "reconstruct_partial", False)))
@@ -606,7 +613,6 @@ class ParamsPanel(QWidget):
         p.conductivity.enabled = self.k_enabled.isChecked()
         p.conductivity.sieve_element_length_um = self.k_length.value()
         p.conductivity.plate_thickness_um = self.k_thickness.value()
-        p.conductivity.entrance_correction = self.k_entrance.isChecked()
         p.conductivity.contribution_top_pct = self.k_band_top.value()
         p.conductivity.contribution_mid_pct = self.k_band_mid.value()
         p.conductivity.reconstruct_partial = self.k_reconstruct.isChecked()
@@ -636,79 +642,66 @@ class ResultsPanel(QWidget):
         lay.addWidget(self.table)
 
     @staticmethod
-    def _tilt_line(result) -> str:
-        """Report an angled plate, or say plainly that none was found."""
-        recs = [pl.tilt for pl in result.plates if getattr(pl, "tilt", None) is not None]
-        if not recs:
-            return ""
-        good = [t for t in recs if t.ok and t.conductivity_k_um2 is not None]
-        if not good:
-            why = recs[0].notes[0] if recs[0].notes else "No tilt detected."
-            return (f"<span style='color:#8A94A6;'><b>Angled-plate check:</b> no "
-                    f"correction applied. {why}</span><br>")
-        k_t = sum(t.conductivity_k_um2 for t in good)
-        theta = sum(t.theta_deg for t in good) / len(good)
-        bound = any(t.severe_bore_occlusion for t in good)
-        line = (f"<span style='color:#C9A227;'><b>Tilt-corrected k</b>: "
-                f"<b>{k_t:.3f} µm²</b></span>"
-                f"<br>&nbsp;&nbsp;<span style='color:#8A94A6;'>plate angled "
-                f"{theta:.0f}° from the viewing plane · areas divided by cos θ · "
-                f"this is an estimate, not a measurement</span><br>")
-        if bound:
-            line += ("&nbsp;&nbsp;<span style='color:#D08770;'>At this angle the "
-                     "plate thickness hides part of every pore before it is "
-                     "measured, so the corrected k is a <b>lower bound</b>.</span><br>")
-        return line
+    def _k_lines(result) -> str:
+        """The conductivity block: plain ``label: value`` lines, like the pore stats.
 
-    @staticmethod
-    def _reconstruction_line(result) -> str:
-        """Report partial-plate estimates as estimates, visibly separated from k.
-
-        Refusals are shown too: a plate that could not be estimated is more
-        informative than a blank, and the reason matters.
+        The measured k is given in both forms, the Sampson entrance term
+        included (the primary figure, which every estimate below uses) and
+        omitted. Estimates that were switched on but declined show ``n/a``.
         """
-        recs = [pl.reconstruction for pl in result.plates
-                if getattr(pl, "reconstruction", None) is not None]
-        if not recs:
+        plates = result.plates
+        ks = [pl.conductivity_k_um2 for pl in plates
+              if getattr(pl, "conductivity_k_um2", None) is not None]
+        if not ks:
             return ""
-        good = [r for r in recs if r.ok and r.conductivity_k_um2 is not None]
-        if not good:
-            why = recs[0].notes[0] if recs[0].notes else "Not enough of the plate is visible."
-            return (f"<span style='color:#C9A227;'><b>Partial-plate estimate:</b> "
-                    f"declined.</span> <span style='color:#8A94A6;'>{why}</span><br>")
-        k_est = sum(r.conductivity_k_um2 for r in good)
-        vis = sum(r.visible_fraction for r in good) / len(good)
-        area = sum(r.reconstructed_area_um2 for r in good)
-        note = ""
-        if len(good) < len(recs):
-            note = f" ({len(recs) - len(good)} plate(s) declined)"
-        return (f"<span style='color:#C9A227;'><b>Estimated intact k</b>: "
-                f"<b>{k_est:.3f} µm²</b></span>"
-                f"<br>&nbsp;&nbsp;<span style='color:#8A94A6;'>"
-                f"{vis * 100:.0f}% of the plate was visible · estimated intact plate "
-                f"area {area:.1f} µm² · this is an estimate, not a "
-                f"measurement{note}</span><br>")
-
-    @staticmethod
-    def _band_line(result) -> str:
-        """One line naming what each contribution band carries.
-
-        Bands are cut by pore count, so the conductance each carries varies from
-        plate to plate; that spread is the reason the display exists.
-        """
-        shares = [pl.contribution_band_shares for pl in result.plates
-                  if len(getattr(pl, "contribution_band_shares", []) or []) == 3]
-        if not shares:
-            return ""
-        n = len(shares)
-        top, mid, low = (sum(x[i] for x in shares) / n for i in range(3))
+        kp = [pl.conductivity_k_plain_um2 for pl in plates
+              if getattr(pl, "conductivity_k_plain_um2", None) is not None]
         cp = getattr(result.params, "conductivity", None)
-        t = getattr(cp, "contribution_top_pct", 15.0) if cp else 15.0
-        m = getattr(cp, "contribution_mid_pct", 60.0) if cp else 60.0
-        return (f"&nbsp;&nbsp;<span style='color:#8A94A6;'>"
-                f"top {t:g}% of pores carry <b>{top * 100:.1f}%</b> of k · "
-                f"middle {m:g}% carry {mid * 100:.1f}% · "
-                f"bottom {100 - t - m:g}% carry {low * 100:.1f}%</span><br>")
+        ind = "&nbsp;&nbsp;&nbsp;&nbsp;"
+        lines = ["<b>Sieve-tube specific conductivity</b>",
+                 f"{ind}With Sampson Entrance: <b>{sum(ks):.3f} µm²</b>"]
+        if kp:
+            lines.append(f"{ind}Without Sampson Entrance: <b>{sum(kp):.3f} µm²</b>")
+        if cp is not None:
+            lines.append(f"lp: {cp.plate_thickness_um:g} µm")
+            lines.append(f"l: {cp.sieve_element_length_um:g} µm")
+
+        shares = [pl.contribution_band_shares for pl in plates
+                  if len(getattr(pl, "contribution_band_shares", []) or []) == 3]
+        if shares:
+            n = len(shares)
+            top, mid, low = (sum(x[k] for x in shares) / n for k in range(3))
+            t = getattr(cp, "contribution_top_pct", 15.0) if cp else 15.0
+            m = getattr(cp, "contribution_mid_pct", 60.0) if cp else 60.0
+            lines.append(f"Top {t:g}%: {top * 100:.1f}%")
+            lines.append(f"Middle {m:g}%: {mid * 100:.1f}%")
+            lines.append(f"Bottom {100 - t - m:g}%: {low * 100:.1f}%")
+
+        recs = [pl.reconstruction for pl in plates
+                if getattr(pl, "reconstruction", None) is not None]
+        if recs:
+            good = [r for r in recs if r.ok and r.conductivity_k_um2 is not None]
+            if good:
+                lines.append(f"Estimated intact k: {sum(r.conductivity_k_um2 for r in good):.3f} µm²")
+                lines.append(f"Estimated plate area: "
+                             f"{sum(r.reconstructed_area_um2 for r in good):.2f} µm²")
+            else:
+                lines.append("Estimated intact k: n/a")
+                lines.append("Estimated plate area: n/a")
+
+        tilts = [pl.tilt for pl in plates if getattr(pl, "tilt", None) is not None]
+        if tilts:
+            good = [t for t in tilts if t.ok and t.conductivity_k_um2 is not None]
+            if good:
+                lines.append(f"Tilt corrected k: {sum(t.conductivity_k_um2 for t in good):.3f} µm²")
+                lines.append(f"Plate angle: {sum(t.theta_deg for t in good) / len(good):.0f}°")
+                lines.append(f"Tilt corrected plate area: "
+                             f"{sum(t.corrected_plate_area_um2 for t in good):.2f} µm²")
+            else:
+                lines.append("Tilt corrected k: n/a")
+                lines.append("Plate angle: n/a")
+                lines.append("Tilt corrected plate area: n/a")
+        return "<br>".join(lines) + "<br>"
 
     def set_result(self, result: ImageAnalysisResult | None):
         if result is None:
@@ -721,28 +714,9 @@ class ResultsPanel(QWidget):
         tube_area = result.tubes[0].area_um2 if result.tubes else 0.0
         tube_perim = result.tubes[0].perimeter_um if result.tubes else 0.0
         plate_area = result.plates[0].area_um2 if result.plates else 0.0
-        # Conductivity is per plate; sum over plates. Shown only when computed
+        # Conductivity is per plate; summed over plates. Shown only when computed
         # (it needs sieve element length and plate thickness from the user).
-        ks = [pl.conductivity_k_um2 for pl in result.plates
-              if getattr(pl, "conductivity_k_um2", None) is not None]
-        k_line = ""
-        if ks:
-            cp = getattr(result.params, "conductivity", None)
-            detail = ""
-            if cp is not None:
-                # Name the formula: k with and without the entrance term differ
-                # by roughly a third, so the bare number is ambiguous.
-                form = ("Mullendore 2010 + Sampson entrance"
-                        if getattr(cp, "entrance_correction", False)
-                        else "Mullendore 2010 eq. 2")
-                detail = (f"<br>&nbsp;&nbsp;<span style='color:#8A94A6;'>l = "
-                          f"{cp.sieve_element_length_um:g} µm · lp = "
-                          f"{cp.plate_thickness_um:g} µm · {form}</span>")
-            k_line = (f"<b>Sieve tube–specific conductivity</b>: "
-                      f"<b>{sum(ks):.3f} µm²</b>{detail}<br>")
-            k_line += self._band_line(result)
-        k_line += self._reconstruction_line(result)
-        k_line += self._tilt_line(result)
+        k_line = self._k_lines(result)
         self.summary.setText(
             f"<b>Sieve tube</b> — cross-sectional area: <b>{tube_area:.2f} µm²</b><br>"
             f"&nbsp;&nbsp;perimeter: {tube_perim:.2f} µm<br>"

@@ -16,7 +16,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QCursor
 from PySide6.QtWidgets import (
     QApplication,
@@ -67,7 +67,7 @@ from ..core.project import resolve_source_images
 from ..core.pipeline import (
     analyze_file,
     assign_pore_contributions,
-    compute_plate_conductivity,
+    set_plate_conductivity,
     compute_plate_reconstruction,
     compute_plate_tilt,
 )
@@ -125,6 +125,44 @@ def _ensure_ext(path: str, selected_filter: str) -> str:
     if ext and not path.lower().endswith(ext):
         path += ext
     return path
+
+
+class _SidePanelDock(QDockWidget):
+    """A dock that reports its width changes (Qt has no signal for them)."""
+
+    resized = Signal(int)
+    shown = Signal()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if e.oldSize().width() != e.size().width():
+            self.resized.emit(e.size().width())
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.shown.emit()
+
+
+class _SidePanelHost(QWidget):
+    """Holds the side tabs at a fixed minimum width, whatever they contain.
+
+    A dock takes its minimum width from its content, so a long label or a wide
+    row would widen the panel by itself. The host answers with a constant
+    instead; the content inside wraps or scrolls to the width it is given.
+    """
+
+    def __init__(self, inner: QWidget, min_width: int):
+        super().__init__()
+        self._min_width = int(min_width)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(inner)
+
+    def minimumSizeHint(self):
+        return QSize(self._min_width, 0)
+
+    def sizeHint(self):
+        return QSize(self._min_width, super().sizeHint().height())
 
 
 class MainWindow(QMainWindow):
@@ -473,19 +511,98 @@ class MainWindow(QMainWindow):
         self.side_tabs.setTabToolTip(
             self.TAB_QC, "Review a project's images — available when a project is open.")
 
-        dock = self._side_dock = QDockWidget(self)
-        dock.setWidget(self.side_tabs)
-        dock.setMinimumWidth(340)          # enough for the parameter rows
+        dock = self._side_dock = _SidePanelDock(self)
+        # The host keeps the panel's content from dictating its width: a long
+        # results line or a wide row used to push the whole dock wider (and
+        # back) as the text changed. The width is the user's: the default until
+        # they drag the splitter, then whatever they set, remembered in prefs.
+        host = _SidePanelHost(self.side_tabs, self.SIDE_PANEL_MIN_WIDTH)
+        dock.setWidget(host)
+        dock.setMinimumWidth(self.SIDE_PANEL_MIN_WIDTH)
         dock.setAllowedAreas(Qt.RightDockWidgetArea | Qt.LeftDockWidgetArea)
         # No title bar: the tabs label themselves, it cannot be dragged into the
         # way of anything, and the panel reaches the very top of the window.
         dock.setTitleBarWidget(QWidget())
         dock.setFeatures(QDockWidget.NoDockWidgetFeatures)
         self.addDockWidget(Qt.RightDockWidgetArea, dock)
+        self._side_width = self._stored_side_width()
+        self._side_width_tried: tuple | None = None
+        dock.resized.connect(self._on_side_dock_resized)
+        dock.shown.connect(self._on_side_dock_shown)
 
         self.qc_panel.open_requested.connect(self._qc_open)
         self.qc_panel.refresh_requested.connect(self._refresh_qc)
         self._update_qc_tab_enabled()
+
+    # ---- side panel width ------------------------------------------------
+    SIDE_PANEL_MIN_WIDTH = 340
+    SIDE_PANEL_DEFAULT_WIDTH = 380
+
+    def _stored_side_width(self) -> int:
+        try:
+            w = int(appconfig.get_pref("side_panel_width", self.SIDE_PANEL_DEFAULT_WIDTH))
+        except (TypeError, ValueError):
+            w = self.SIDE_PANEL_DEFAULT_WIDTH
+        return max(self.SIDE_PANEL_MIN_WIDTH, w)
+
+    def _apply_side_width(self):
+        """Ask the layout for the wanted width, once per (width, window size).
+
+        ``resizeDocks`` is a request: if the window is too narrow the layout
+        keeps what fits, and asking again on the resize that follows would loop.
+        """
+        key = (self._side_width, self.width(), self.height())
+        if self._side_width_tried == key:
+            return
+        self._side_width_tried = key
+        self._side_width_settled = None
+        self.resizeDocks([self._side_dock], [self._side_width], Qt.Horizontal)
+
+    def _on_side_dock_resized(self, width: int):
+        """Content changes may not move the panel; only the user's drag may."""
+        if width == self._side_width:
+            self._side_width_settled = width
+            return
+        if QApplication.mouseButtons() & Qt.LeftButton:
+            return                      # a splitter drag in progress: theirs
+        if width == getattr(self, "_side_width_settled", None):
+            return                      # what the layout could give last time
+        if self._side_width_tried is not None:
+            # This resize was not our doing (the last request already had its
+            # answer), so the request is worth making again.
+            self._side_width_tried = None
+        self._side_width_settled = width
+        QTimer.singleShot(0, self._apply_side_width)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        # A window that was too narrow for the panel and has grown again gives
+        # it its width back; the dock itself does not resize until asked.
+        dock = getattr(self, "_side_dock", None)
+        if (dock is not None and dock.isVisible() and dock.width() != self._side_width
+                and not (QApplication.mouseButtons() & Qt.LeftButton)):
+            QTimer.singleShot(0, self._apply_side_width)
+
+    def event(self, e):
+        handled = super().event(e)
+        # QMainWindow moves its dock separators itself, so the end of a drag is
+        # a mouse release on the window with the dock at a new width.
+        if e.type() == QEvent.MouseButtonRelease and getattr(self, "_side_dock", None) is not None:
+            w = self._side_dock.width()
+            if w != self._side_width and w >= self.SIDE_PANEL_MIN_WIDTH:
+                self._side_width = w
+                self._side_width_tried = None
+                try:
+                    appconfig.set_pref("side_panel_width", int(w))
+                except OSError:
+                    pass
+        return handled
+
+    def _on_side_dock_shown(self):
+        # The panel is hidden on the welcome and projects pages, and a hidden
+        # dock cannot be sized; size it each time it comes back.
+        self._side_width_tried = None
+        QTimer.singleShot(0, self._apply_side_width)
 
     def _update_qc_tab_enabled(self):
         """Annotations only makes sense across several images, i.e. in a project."""
@@ -608,34 +725,37 @@ class MainWindow(QMainWindow):
         """Floating, draggable ribbon of analysis-editing tools (shown after analysis)."""
         self.ribbon = FloatingToolRibbon(self.canvas)
         specs = [
-            ("Delete pore — click a pore to remove", Tool.DELETE_PORE, "delete"),
-            ("Exclude pore — click to include/exclude", Tool.EXCLUDE_PORE, "exclude"),
-            ("Add pore (magic wand) — click a hole", Tool.ADD_PORE_WAND, "brush"),
-            ("Add pore (polygon) — draw a pore outline", Tool.ADD_PORE_POLYGON, "add_pore_poly"),
-            ("Adjust tube — click a polygon around the tube; plate and pores are re-detected",
-             Tool.ADJUST_TUBE, "tube_adj"),
-            ("Adjust plate — click a polygon around the plate; pores inside are re-detected",
-             Tool.ADJUST_PLATE, "plate_adj"),
-            ("Trace intact plate — outline the whole plate as it would be without the cut or "
-             "overhang; drives reconstruction and becomes training data",
+            ("Delete", "Delete pore — click a pore to remove it", Tool.DELETE_PORE, "delete"),
+            ("Exclude", "Exclude pore — click a pore to leave it out of the statistics, "
+             "click again to include it", Tool.EXCLUDE_PORE, "exclude"),
+            ("Wand", "Add pore (magic wand) — click a dark hole", Tool.ADD_PORE_WAND, "brush"),
+            ("Outline", "Add pore (polygon) — click around a pore, double-click to close",
+             Tool.ADD_PORE_POLYGON, "add_pore_poly"),
+            ("Tube", "Adjust tube — click around the tube, double-click to close; "
+             "the plate and pores are re-detected inside it", Tool.ADJUST_TUBE, "tube_adj"),
+            ("Plate", "Adjust plate — click around the plate, double-click to close; "
+             "the pores are re-detected inside it", Tool.ADJUST_PLATE, "plate_adj"),
+            ("Intact", "Trace intact plate — outline the whole plate as it would be without "
+             "the cut or overhang; the reconstruction uses it and it becomes training data",
              Tool.ADJUST_INTACT, "intact_adj"),
         ]
-        for tip, tool, icon in specs:
+        for label, tip, tool, icon in specs:
             act = QAction(tool_icon(icon), tip, self, checkable=True)
             act.setToolTip(tip)
             act.triggered.connect(lambda _=False, t=tool: self._activate_tool(t))
             self._tool_group.addAction(act)
             self._tool_actions[tool] = act
-            self.ribbon.add_action(act)
+            self.ribbon.add_action(act, label)
         # Not a tool: a judgement about the plate. Geometry alone cannot tell a
         # large cutaway from a small plate in an oblique tube, so the reviewer
         # says which, and the reconstruction gates yield to that.
-        self.act_partial = QAction("Plate is cut away or occluded", self, checkable=True)
+        self.act_partial = QAction(tool_icon("cutaway"), "Plate is cut away or occluded",
+                                   self, checkable=True)
         self.act_partial.setToolTip(
             "Mark this plate as cut through or hidden. Reconstruction then runs even "
             "where its own checks would refuse; tracing the intact outline is better.")
         self.act_partial.toggled.connect(self._toggle_partial)
-        self.ribbon.add_action(self.act_partial).setText("Cut away")
+        self.ribbon.add_action(self.act_partial, "Cut away")
         self.ribbon.hide()
 
         # Fixed bottom-right ribbon: save / navigate annotations.
@@ -967,7 +1087,8 @@ class MainWindow(QMainWindow):
         """Toggle the inclination readout. View only; nothing is recomputed."""
         self.canvas.show_tilt = bool(on)
         self.canvas.render_overlays()
-        if on and self.result is not None and not any(
+        cp = getattr(self.result.params, "conductivity", None) if self.result is not None else None
+        if on and cp is not None and cp.is_usable() and not any(
                 getattr(pl, "tilt", None) is not None and pl.tilt.ok
                 for pl in self.result.plates):
             self.statusBar().showMessage("No plate here was found to be tilted.")
@@ -1434,8 +1555,7 @@ class MainWindow(QMainWindow):
             pl.pore_ids = [p.id for p in plate_pores]
             # Conductivity depends on the pore set and plate area, so it has to
             # follow every manual add/delete/exclude and plate redraw.
-            pl.conductivity_k_um2 = compute_plate_conductivity(
-                pl.area_um2, plate_pores, self.result.params)
+            set_plate_conductivity(pl, plate_pores, self.result.params)
             # Contributions are shares, so they shift whenever the pore set does.
             assign_pore_contributions(pl, plate_pores, self.result.params)
             # Redrawing a tube or plate boundary changes the reconstruction too.

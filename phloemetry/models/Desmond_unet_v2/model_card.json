@@ -1,0 +1,25 @@
+{
+  "name": "Desmond_unet_v2",
+  "app_version": "0.3.6",
+  "created_utc": "2026-09-13T00:00:00+00:00",
+  "arch": "unet",
+  "base_channels": 32,
+  "input": "1x1xHxW float [0,1]",
+  "output": "pore foreground probability (sigmoid)",
+  "weights_from": "Desmond_unet_v1",
+  "weights_note": "Same pore network as Desmond_unet_v1 (val Dice 0.9287). v2 is the bundle of that pore detector with the region companion below, the convex-hull plate, the tube/plate/pore containment rule, tilt correction and cut-away reconstruction.",
+  "epochs": 150,
+  "crop": 256,
+  "lr": 0.001,
+  "n_train": 89,
+  "n_val": 22,
+  "best_val_dice": 0.9287,
+  "dataset_dir": "Sample Measurements",
+  "train_um_per_px": 0.0358,
+  "train_um_per_px_note": "Median pixel size of the source micrographs in dataset_dir (9 images, range 0.0193-0.0465 um/px). Inference resamples finer images to this scale; see docs/ML.md.",
+  "profile": {
+    "regions": "Desmond_unet_v2.1",
+    "plate": "pore_hull"
+  },
+  "profile_note": "regions: the bundled multi-region model whose plate and tube channels anchor the sieve tube (closed bright-wall cell containing the learned plate, else the hull of learned tube and plate). plate: the convex hull of the detected pores clipped to the tube, the same construction the Adjust Tube route uses."
+}

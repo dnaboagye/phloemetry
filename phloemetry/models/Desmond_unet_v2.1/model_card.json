@@ -24,5 +24,8 @@
   },
   "dataset_dir": "training_runs/v2_1/dataset",
   "train_um_per_px": 0.0358,
-  "train_um_per_px_note": "Pixel size every training image was resampled to (41 of 71 images needed resampling). Inference resamples finer images to this scale."
+  "train_um_per_px_note": "Pixel size every training image was resampled to (41 of 71 images needed resampling). Inference resamples finer images to this scale.",
+  "listed": false,
+  "role": "regions",
+  "role_note": "Not offered in the model menu. Supplies the plate and tube probability channels to Desmond_unet_v2; its own plate outline is not used as the plate (the reviewed plates are the convex hull of the pores)."
 }

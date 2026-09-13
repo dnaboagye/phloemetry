@@ -156,7 +156,10 @@ image totals: `porosity = Σ pore area / Σ plate area`.
 ## 7. Sieve tube–specific conductivity (k)
 
 Optional, and **off unless the user supplies two inputs** that a face-on
-micrograph cannot provide. Implemented in `core/conductivity.py` after
+micrograph cannot provide. Since 0.3.6 every k is reported **twice**: with the
+Sampson pore-entrance term (§7.1; the primary figure, which every estimate in
+§7.2–7.4 is built on) and without it (equation 2 exactly as printed). Nothing
+selects between them; the Results panel and the export carry both. Implemented in `core/conductivity.py` after
 Mullendore, Windt, Van As & Knoblauch (2010), *Plant Cell* 22:579–593
 ([10.1105/tpc.109.070094](https://doi.org/10.1105/tpc.109.070094)).
 
@@ -212,14 +215,14 @@ rather than accepting a default:
 is deliberately distinct from `0.0` — the latter is a real result meaning a plate
 with no open pores.
 
-### 7.1 Pore entrance resistance (Sampson term), optional
+### 7.1 Pore entrance resistance (Sampson term)
 
 The paper's *averaged* form (equation 1) carries a pore entrance/exit term
 `(8·lp + 3π·rp)` that equation 2, as printed, does not: it uses plain Poiseuille
 flow `rp⁴/(8·lp)` per pore. That omission is part of why the authors found k
 "significantly higher when calculated in the latter way."
 
-**Include pore entrance resistance (Sampson)** puts the term back, so each pore
+The **With Sampson Entrance** figure puts the term back, so each pore
 contributes `rp⁴/(8·lp + 3π·rp)`. This matches the resistance used by Knoblauch,
 Knoblauch, Mullendore, Savage, Babst, Beecher, Dodgen, Jensen & Holbrook (2016),
 *eLife* 5:e15341 ([10.7554/eLife.15341](https://doi.org/10.7554/eLife.15341)),
@@ -611,12 +614,23 @@ otherwise whatever the classical path returns. Requiring the wall cell to also
 match the hull's size was tried and rejected: it discards exactly the correct
 cells that differ most from the learned extent.
 
-**v1 borrows the regions.** Desmond_unet_v1 is the better pore detector but is
-pore-only, and the classical tube it fell back on is the under-sized one above.
-A pore-only model now runs the bundled multi-region model as a companion for
-its plate and tube channels (`default_region_model`), so v1's pores come with
-v2.1's outlines and the same tube choice. Each model is run at its own training
-scale.
+**Desmond_unet_v2 borrows the regions.** Desmond_unet_v1 is the better pore
+detector but is pore-only, and the classical tube it fell back on is the
+under-sized one above. Desmond_unet_v2 is that pore detector with the bundled
+multi-region model (v2.1) run as a companion for its plate and tube channels
+(`region_model_for`, from the model card's profile; see `docs/ML.md`), so
+v1's pores come with the tube choice above. Each model is run at its own
+training scale. v1 itself keeps the classical tube, as in 0.2.0.
+
+**The plate is the hull of the pores, not the learned channel.** v2.1's plate
+channel follows the wrong outline in the same way its raw tube did, so it is
+used only to anchor the wall-cell test. The plate reported is the convex hull
+of the detected pores clipped to the tube: the construction the Adjust Tube
+route (§7.6) has always used and the one the reviewed plates match (IoU 0.95
+on `1m_1007` against the reviewed plate, 0.48 for v1's classical route). The
+hierarchy is enforced in the pipeline for every detector: the plate is clipped
+to the tube, and a pore whose centre falls outside the plate is excluded with
+the reason `outside plate`.
 
 One known failure the rule cannot repair: on `1m_1001` v2.1 misfires entirely
 (its plate and tube land on the wrong cell), and every learned variant scores 0

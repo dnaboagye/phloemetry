@@ -1,6 +1,41 @@
 # Changelog
 
-## 0.3.5 (unreleased)
+## 0.3.6
+
+### Changed
+- **Desmond_unet_v2 is the bundle to use.** It is v1's pore network with the
+  multi-region model (v2.1) run alongside for the sieve tube (closed bright-wall
+  cell containing the learned plate, else the hull of learned tube and plate),
+  the plate as the **convex hull of the pores clipped to the tube** — the shape
+  the Adjust Tube route always produced and the reviewed plates match — plus the
+  tilt correction and cut-away reconstruction. What a model does with its
+  channels is now declared in its `model_card.json` (`"profile"`); v2.1 ships
+  hidden (`"listed": false`) and only serves v2. On PTRC 1026 v2 finds the
+  reviewed 105 pores and the reviewed tube (IoU 1.00) with a reconstruction at
+  85 % visible.
+- **Desmond_unet_v1 behaves as it did in 0.2.0**: learned pores, classical
+  tube, plate from the pores. No companion.
+- **Containment is enforced for every detector**: the plate lies inside the
+  tube, and a pore centred outside the plate is excluded (`outside plate`).
+- **k is always reported both ways.** The Sampson entrance switch is gone from
+  the conductivity settings; Results shows *With Sampson Entrance* and
+  *Without Sampson Entrance* under *Sieve-tube specific conductivity*, then
+  plain `label: value` lines (lp, l, the three bands, estimated intact k and
+  plate area, tilt-corrected k, plate angle and area). Estimates use the form
+  with the entrance term. Exports carry `conductivity_k_um2` (with the term)
+  and `conductivity_k_without_entrance_um2`.
+- **Contribution bands** read *Top band · value · colour*; "by pore count" is
+  the tooltip on *Show each pore's contribution to k*.
+- **Side panel width is yours.** It opens at 380 px and no longer widens or
+  narrows with its text; drag the splitter and the width is remembered
+  (`side_panel_width` in prefs).
+- **Edit ribbon**: every tool now carries its name under its glyph (Delete,
+  Exclude, Wand, Outline, Tube, Plate, Intact, Cut away), the region tools have
+  drawn glyphs instead of tiny words, and the intact-plate tool no longer shows
+  the plate tool's icon. Calibration reads "Calibration: 0.0358 µm/px — from
+  FEI/Thermo metadata" instead of the raw source key.
+
+## 0.3.5
 
 ### Added
 - **Trace intact plate** tool and **Plate is cut away** toggle. From a partial

@@ -167,7 +167,9 @@ class CalibrationPromptDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Images without calibration")
         self.setModal(True)
-        self.resize(520, 0)
+        # Width fixed for the prose; the height is whatever the rows need, so
+        # nothing can overlap when the stylesheet resizes the controls.
+        self.setMinimumWidth(520)
         lay = QVBoxLayout(self)
 
         others = f" and {count - 1} more" if count > 1 else ""
@@ -201,9 +203,11 @@ class CalibrationPromptDialog(QDialog):
         self._length.setValue(default_length)
         self._unit = QComboBox()
         self._unit.addItems(list(SUPPORTED_UNITS))
+        self._unit.setMinimumWidth(84)      # room for the unit and its arrow
         if default_unit in SUPPORTED_UNITS:
             self._unit.setCurrentText(default_unit)
         row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)      # a form field, not a panel
         row.addWidget(self._length, 1)
         row.addWidget(self._unit, 0)
         holder = QWidget()

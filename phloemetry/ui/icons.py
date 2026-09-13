@@ -227,46 +227,62 @@ def _arrow(p):
 
 
 # --------------------------------------------------------------------------- #
-# Region adjust (labelled: these two are easy to confuse with the draw tools)
+# Region adjust. The ribbon writes the tool's name under each of these, so the
+# glyph only has to say *which* region: the tube is the outer outline, the
+# plate the inner one, the intact plate the inner one completed with a dashed
+# stretch, and "cut away" the plate with a bite out of it.
 # --------------------------------------------------------------------------- #
-def _fitting_size(p, words, width: float, start_px: float = 9.0,
-                  min_px: float = 5.0) -> int:
-    """Largest bold size at which every word fits ``width``.
-
-    One size for the whole label: sizing each line independently makes a two-line
-    caption read as two unrelated labels. The words here ("Adjust", "Plate") are
-    wider than the 26px icon grid at a comfortable size, and a clipped word is
-    worse than a slightly smaller one.
-    """
-    f = p.font()
-    f.setBold(True)
-    size = start_px
-    while size > min_px:
-        f.setPixelSize(int(round(size)))
-        fm = QFontMetricsF(f)
-        if all(fm.horizontalAdvance(w) <= width for w in words):
-            break
-        size -= 0.5
-    return int(round(size))
+_TUBE_PTS = [(12.5, 3.6), (20.4, 7.4), (22.2, 15.6), (16.4, 22.2), (8.6, 22.2),
+             (2.8, 15.6), (4.6, 7.4)]
+_PLATE_PTS = [(12.5, 8.2), (17.4, 10.6), (18.4, 15.4), (15.0, 18.6), (10.0, 18.6),
+              (6.6, 15.4), (7.6, 10.6)]
 
 
-def _labelled_region(p, top: str, bottom: str):
-    """A plain two-line caption — no backing shape, just the words."""
-    inner = _S - 1.5
-    f = p.font()
-    f.setBold(True)
-    f.setPixelSize(_fitting_size(p, (top, bottom), inner))
-    p.setFont(f)
-    p.drawText(QRectF(0.75, 3.6, inner, 10), Qt.AlignCenter, top)
-    p.drawText(QRectF(0.75, 13.0, inner, 10), Qt.AlignCenter, bottom)
+def _poly(p, pts):
+    p.drawPolygon(QPolygonF([QPointF(x, y) for x, y in pts]))
 
 
 def _tube_adj(p):
-    _labelled_region(p, "Adjust", "Tube")
+    _poly(p, _TUBE_PTS)
+    for x, y in _TUBE_PTS[::2]:
+        _node(p, x, y, 1.6)
 
 
 def _plate_adj(p):
-    _labelled_region(p, "Adjust", "Plate")
+    old = _tint(p, 110)
+    _poly(p, _TUBE_PTS)
+    p.setPen(old)
+    _poly(p, _PLATE_PTS)
+    for x, y in _PLATE_PTS[::2]:
+        _node(p, x, y, 1.5)
+
+
+def _intact_adj(p):
+    # The visible part of the plate drawn solid, the traced-in part dashed.
+    old = _tint(p, 110)
+    _poly(p, _TUBE_PTS)
+    p.setPen(old)
+    pts = [QPointF(x, y) for x, y in _PLATE_PTS]
+    solid = pts[1:6]
+    for a, b in zip(solid, solid[1:]):
+        p.drawLine(a, b)
+    pen = QPen(old)
+    pen.setStyle(Qt.DashLine)
+    pen.setDashPattern([2.2, 1.8])
+    p.setPen(pen)
+    for a, b in ((pts[5], pts[6]), (pts[6], pts[0]), (pts[0], pts[1])):
+        p.drawLine(a, b)
+    p.setPen(old)
+
+
+def _cutaway(p):
+    # A plate with a bite taken out of one side.
+    old = _tint(p, 110)
+    _poly(p, _TUBE_PTS)
+    p.setPen(old)
+    pts = [(12.5, 8.2), (17.4, 10.6), (18.4, 15.4), (15.0, 18.6), (10.0, 18.6),
+           (8.4, 16.2), (11.2, 14.4), (8.6, 12.4), (7.6, 10.6)]
+    _poly(p, pts)
 
 
 # --------------------------------------------------------------------------- #
@@ -395,7 +411,7 @@ _PAINTERS = {
     # regions
     "polygon": _polygon, "ellipse": _ellipse, "lasso": _lasso,
     "freehand": _freehand,
-    "tube_adj": _tube_adj, "plate_adj": _plate_adj, "intact_adj": _plate_adj,
+    "tube_adj": _tube_adj, "plate_adj": _plate_adj, "intact_adj": _intact_adj, "cutaway": _cutaway,
     # measure
     "line": _line, "polyline": _polyline, "angle": _angle,
     # annotate

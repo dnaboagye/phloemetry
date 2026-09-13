@@ -53,14 +53,24 @@ def _filter_pore(m: measure_ops.RegionMeasurement, params: AnalysisParams) -> tu
     return False, ""
 
 
+#: The per-pore resistance every derived estimate (contribution shares,
+#: reconstruction, tilt) is computed with: the Sampson entrance term included,
+#: as in Knoblauch et al. (2016) eq. A3. The measured k is reported both ways.
+PRIMARY_ENTRANCE_CORRECTION = True
+
+
 def compute_plate_conductivity(plate_area_um2: float,
                                plate_pores: list[PoreMeasurement],
-                               params: AnalysisParams) -> Optional[float]:
+                               params: AnalysisParams,
+                               *, entrance_correction: bool = PRIMARY_ENTRANCE_CORRECTION,
+                               ) -> Optional[float]:
     """Sieve tube–specific conductivity k (µm²) for one plate, or None.
 
     Uses the *included* pores only (the same set behind porosity), matching
     Mullendore et al.'s per-pore formulation. Returns None unless the user has
-    supplied sieve element length and plate thickness.
+    supplied sieve element length and plate thickness. ``entrance_correction``
+    selects the form: with the Sampson term (the primary figure) or without it
+    (Mullendore et al. 2010 eq. 2 as printed).
     """
     cp = getattr(params, "conductivity", None)
     if cp is None or not cp.is_usable():
@@ -68,7 +78,17 @@ def compute_plate_conductivity(plate_area_um2: float,
     areas = [p.area_um2 for p in plate_pores if not p.excluded]
     return conductivity_ops.sieve_tube_specific_conductivity(
         areas, plate_area_um2, cp.sieve_element_length_um, cp.plate_thickness_um,
-        entrance_correction=getattr(cp, "entrance_correction", False))
+        entrance_correction=entrance_correction)
+
+
+def set_plate_conductivity(plate: PlateMeasurement,
+                           plate_pores: list[PoreMeasurement],
+                           params: AnalysisParams) -> None:
+    """Fill both k figures of a plate (with and without the entrance term)."""
+    plate.conductivity_k_um2 = compute_plate_conductivity(
+        plate.area_um2, plate_pores, params, entrance_correction=True)
+    plate.conductivity_k_plain_um2 = compute_plate_conductivity(
+        plate.area_um2, plate_pores, params, entrance_correction=False)
 
 
 def assign_pore_contributions(plate: PlateMeasurement,
@@ -99,7 +119,7 @@ def assign_pore_contributions(plate: PlateMeasurement,
 
     fracs = conductivity_ops.pore_contribution_fractions(
         [p.area_um2 for p in included], cp.plate_thickness_um,
-        entrance_correction=getattr(cp, "entrance_correction", False))
+        entrance_correction=PRIMARY_ENTRANCE_CORRECTION)
     bands, shares = conductivity_ops.contribution_bands(
         fracs,
         getattr(cp, "contribution_top_pct", 15.0),
@@ -137,7 +157,7 @@ def compute_plate_reconstruction(plate: PlateMeasurement,
     included = [p for p in plate_pores if not p.excluded]
     common = dict(element_length_um=cp.sieve_element_length_um,
                   plate_thickness_um=cp.plate_thickness_um,
-                  entrance_correction=getattr(cp, "entrance_correction", False))
+                  entrance_correction=PRIMARY_ENTRANCE_CORRECTION)
     if len(getattr(plate, "intact_polygon", []) or []) >= 3:
         # The reviewer drew where the plate is; use it, estimate only the pores.
         res = reconstruct_ops.reconstruct_from_intact(
@@ -198,8 +218,15 @@ def compute_plate_tilt(plate: PlateMeasurement,
     rec.conductivity_k_um2 = conductivity_ops.sieve_tube_specific_conductivity(
         [p.area_um2 * f for p in included], plate.area_um2 * f,
         cp.sieve_element_length_um, cp.plate_thickness_um,
-        entrance_correction=getattr(cp, "entrance_correction", False))
+        entrance_correction=PRIMARY_ENTRANCE_CORRECTION)
     return rec
+
+
+def _inside(mask: np.ndarray, centroid_px) -> bool:
+    """Whether a pixel centroid falls on a mask (off-image counts as outside)."""
+    h, w = mask.shape[:2]
+    x, y = int(round(centroid_px[0])), int(round(centroid_px[1]))
+    return 0 <= x < w and 0 <= y < h and bool(mask[y, x])
 
 
 def analyze_array(
@@ -247,7 +274,12 @@ def analyze_array(
                 source=MeasurementSource.AUTO, polygon=tm.polygon))
 
         # --- Plate measurement ---
-        pm = measure_ops.measure_mask(plate_det.plate_mask, calibration)
+        # Containment: the plate lies inside the tube, and (below) every pore
+        # inside the plate, whatever the detector produced.
+        plate_mask = plate_det.plate_mask & plate_det.tube_mask
+        if not plate_mask.any():
+            plate_mask = plate_det.plate_mask
+        pm = measure_ops.measure_mask(plate_mask, calibration)
         plate_polygon = pm.polygon if pm else []
         plate_area = pm.area_um2 if pm else 0.0
         plate_perim = pm.perimeter_um if pm else 0.0
@@ -261,6 +293,10 @@ def analyze_array(
             # Drop true noise specks entirely; keep edge/other exclusions visible.
             if excluded and reason == "below min area":
                 continue
+            if not excluded and not _inside(plate_mask, rm.centroid_px):
+                # A pore is a hole in a sieve plate; one centred outside the
+                # plate is not counted, but stays visible for the reviewer.
+                excluded, reason = True, "outside plate"
             pore = PoreMeasurement(
                 id=next_pore_id, area_um2=rm.area_um2, area_px=rm.area_px,
                 perimeter_um=rm.perimeter_um,
@@ -279,8 +315,8 @@ def analyze_array(
             id=plate_id, area_um2=plate_area, perimeter_um=plate_perim,
             centroid_px=plate_centroid, source=MeasurementSource.AUTO,
             polygon=plate_polygon, tube_id=tube_id, pore_ids=plate_pore_ids,
-            stats=pstats,
-            conductivity_k_um2=compute_plate_conductivity(plate_area, plate_pores, params))
+            stats=pstats)
+        set_plate_conductivity(plate, plate_pores, params)
         assign_pore_contributions(plate, plate_pores, params)
         tube_poly = next((t.polygon for t in tubes if t.id == tube_id), [])
         plate.reconstruction = compute_plate_reconstruction(

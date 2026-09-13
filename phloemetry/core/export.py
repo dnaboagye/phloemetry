@@ -74,6 +74,7 @@ def plates_dataframe(result: ImageAnalysisResult) -> pd.DataFrame:
             "min_pore_area_um2": s.min_area_um2,
             "max_pore_area_um2": s.max_area_um2,
             "conductivity_k_um2": pl.conductivity_k_um2,
+            "conductivity_k_without_entrance_um2": getattr(pl, "conductivity_k_plain_um2", None),
             "k_share_top_band": (pl.contribution_band_shares[0]
                                  if len(pl.contribution_band_shares) == 3 else None),
             "k_share_mid_band": (pl.contribution_band_shares[1]
@@ -183,7 +184,7 @@ def export_excel(result: ImageAnalysisResult, path: str | Path) -> Path:
 _IMG_COLS = ["ImageID", "Tube Area (µm²)", "Plate Area (µm²)", "Number of Pores",
              "Total Pore Area (µm²)", "Porosity", "Mean Pore Area (µm²)",
              "Min Pore Area (µm²)", "Max Pore Area (µm²)", "Median Pore Area (µm²)",
-             "Conductivity k (µm²)"]
+             "Conductivity k (µm²)", "Conductivity k without entrance term (µm²)"]
 _PORE_COLS = ["Pore Label", "Pore Area (µm²)"]
 
 
@@ -202,6 +203,9 @@ def _image_summary(result: ImageAnalysisResult) -> dict:
     ks = [pl.conductivity_k_um2 for pl in result.plates
           if getattr(pl, "conductivity_k_um2", None) is not None]
     k_total = round(sum(ks), 4) if ks else ""
+    kps = [pl.conductivity_k_plain_um2 for pl in result.plates
+           if getattr(pl, "conductivity_k_plain_um2", None) is not None]
+    k_plain_total = round(sum(kps), 4) if kps else ""
     return {
         "ImageID": image_id(result),
         "Tube Area (µm²)": round(tube_area, 4),
@@ -214,6 +218,7 @@ def _image_summary(result: ImageAnalysisResult) -> dict:
         "Max Pore Area (µm²)": round(s.max_area_um2, 4),
         "Median Pore Area (µm²)": round(s.median_area_um2, 4),
         "Conductivity k (µm²)": k_total,
+        "Conductivity k without entrance term (µm²)": k_plain_total,
     }
 
 
@@ -413,14 +418,17 @@ def _params_dataframe(result: ImageAnalysisResult) -> pd.DataFrame:
     flat.update({f"pre.{k}": v for k, v in result.params.preprocessing.model_dump().items()})
     flat.update({f"seg.{k}": v for k, v in result.params.segmentation.model_dump().items()})
     flat.update({f"pore.{k}": v for k, v in result.params.pores.model_dump().items()})
-    # Conductivity settings belong in the audit trail: entrance_correction alone
-    # changes k by roughly a third, so a k without it recorded is unreadable.
+    # Conductivity settings belong in the audit trail: the two k figures differ
+    # by roughly a third, so each column says which form it is.
     cp = getattr(result.params, "conductivity", None)
     if cp is not None:
-        flat.update({f"k.{k}": v for k, v in cp.model_dump().items()})
-        flat["k.formula"] = ("Mullendore 2010 eq.2 + Sampson entrance term"
-                             if getattr(cp, "entrance_correction", False)
-                             else "Mullendore 2010 eq.2")
+        flat.update({f"k.{k}": v for k, v in cp.model_dump().items()
+                     if k != "entrance_correction"})
+        flat["k.formula"] = ("Mullendore 2010 eq.2 per-pore sum; conductivity_k_um2 "
+                             "includes the Sampson entrance term (8 lp + 3 pi rp), "
+                             "conductivity_k_without_entrance_um2 omits it; estimates "
+                             "(reconstruction, tilt, contribution shares) use the "
+                             "form with the term")
     return pd.DataFrame([{"parameter": k, "value": v} for k, v in flat.items()])
 
 

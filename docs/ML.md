@@ -7,8 +7,9 @@ they predict:
 | Model | Output channels | What is learned | What stays classical | Shipped? |
 |-------|-----------------|-----------------|----------------------|----------|
 | **Desmond_unet_v1** | 1 — `pore` | pore foreground only | sieve tube **and** plate geometry (classical pore-clustering) | **bundled** |
-| **Desmond_unet_v2** | 3 — `pore, plate, tube` | pore, plate **and** tube regions | nothing — all three come from the model (classical is only a fallback) | `models_experimental/` |
-| **Desmond_unet_v2.1** | 3 — `pore, plate, tube` | as v2, trained on 71 reviewed images from four projects, scale-normalised to 0.0358 µm/px | as v2 | `phloemetry/models/` (bundled since 0.3.4) |
+| **Desmond_unet_v2** (0.3.6) | 1 — `pore` (v1's weights) + companion | pores from v1; plate and tube channels from **v2.1** run alongside, used to anchor the tube | the plate is the convex hull of the pores clipped to the tube (§7.6 / §7.7 of ALGORITHMS.md) | **bundled**, the default choice |
+| **Desmond_unet_v2.1** | 3 — `pore, plate, tube` | trained on 71 reviewed images from four projects, scale-normalised to 0.0358 µm/px | — | bundled but **hidden** from the menu: it serves v2 (`"listed": false` in its card) |
+| *Desmond_unet_v2 (2026-07, experimental)* | 3 — `pore, plate, tube` | first multi-region model | classical only as fallback | `models_experimental/` |
 
 As of 0.2.0 only **v1 is bundled** in the packaged app: v2's pore Dice is a little
 lower and its tube gain is modest, for the label-quality reason set out under
@@ -133,13 +134,32 @@ What v2.1 cannot do is reconstruct: every plate label it learned from traces the
 through the overhang or cut, as a separate polygon; see the changelog for the
 proposed `intact_polygon` / `plate_intact` channel.
 
-## v1 with v2.1's regions
+## Desmond_unet_v2 = v1's pores + v2.1's regions (model profiles)
 
-`get_strategy` pairs a pore-only model with the bundled multi-region model: v1
-detects the pores, v2.1 supplies the plate and tube channels, and the tube is
-chosen by the wall-cell-else-hull rule in `docs/ALGORITHMS.md` §7.7. This is
-what removes the "analyze with v1, then redraw the tube by hand" step. Choose
-v2.1 directly when its own pores are wanted.
+Since 0.3.6 what a model does with its channels is declared in its
+`model_card.json` under `"profile"`, read by `strategy.model_profile`:
+
+| key | values | meaning |
+|-----|--------|---------|
+| `regions` | `"classical"` (default) or the name of a bundled model | where the plate/tube channels come from when the primary is pore-only |
+| `plate` | `"pore_hull"` (default) or `"learned"` | the plate is the convex hull of the detected pores clipped to the tube, or the model's plate channel |
+
+**Desmond_unet_v2** is v1's network (a copy of the same `model.onnx`) with the
+profile `{"regions": "Desmond_unet_v2.1", "plate": "pore_hull"}`: v1 detects
+the pores, v2.1 supplies the plate and tube channels, and the tube is chosen by
+the wall-cell-else-hull rule in `docs/ALGORITHMS.md` §7.7. The learned plate is
+only the anchor for that rule; the plate reported is the hull of the pores,
+which is the shape the reviewed plates have and what the Adjust Tube route
+built all along. **Desmond_unet_v1** carries `{"regions": "classical"}` and so
+behaves as it did in 0.2.0. A browsed model without a card gets the v1 profile.
+v2.1 ships with `"listed": false`: it is not offered in the menu, only run for
+v2. On the reviewed PTRC 1026 (105 pores, cut-away plate) v2 finds 105 pores,
+the reviewed tube exactly (IoU 1.00) and a reconstruction at 85 % visible; v1
+finds 19 pores in a tube a third the size, as 0.2.0 did.
+
+Whatever the profile, the plate is clipped to the tube and a pore whose centre
+falls outside the plate is excluded (`outside plate`), so the tube ⊃ plate ⊃
+pores hierarchy holds for every detector.
 
 ## Inference at the training scale
 

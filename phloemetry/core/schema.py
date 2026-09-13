@@ -200,12 +200,14 @@ class ConductivityParams(_Tolerant):
         default=0.0, ge=0.0, description="l — sieve element length (µm), from longitudinal views.")
     plate_thickness_um: float = Field(
         default=0.0, ge=0.0, description="lp — sieve plate thickness (µm), from longitudinal views.")
-    # Sampson pore entrance/exit resistance. Off reproduces Mullendore et al.
-    # eq. 2; on matches Knoblauch et al. (2016) eq. A3 and lowers k. Recorded
-    # here so every result says which convention produced its numbers.
+    # Sampson pore entrance/exit resistance. Since 0.3.6 this is no longer a
+    # choice: k is always reported both with the term (Knoblauch et al. 2016
+    # eq. A3; the primary figure, and the one every derived estimate uses) and
+    # without it (Mullendore et al. 2010 eq. 2 as printed). The field is kept
+    # so older saved parameters still load; its value is not read.
     entrance_correction: bool = Field(
-        default=False,
-        description="Include the Sampson pore entrance term (8 lp + 3 pi rp).")
+        default=True,
+        description="Kept for compatibility; k is always reported with and without the term.")
     # Count-percentile cut points for the per-pore contribution display.
     # The bottom band is whatever is left over.
     contribution_top_pct: float = Field(default=15.0, ge=0.0, le=100.0)
@@ -367,6 +369,9 @@ class PlateMeasurement(BaseModel):
     # Sieve tube–specific conductivity k (µm²), per Mullendore et al. 2010.
     # None when the user has not supplied sieve element length / plate thickness.
     conductivity_k_um2: Optional[float] = None
+    # Same k without the Sampson entrance term (Mullendore et al. 2010 eq. 2
+    # as printed). ``conductivity_k_um2`` is the figure with the term.
+    conductivity_k_plain_um2: Optional[float] = None
     # Summed conductance share of each contribution band [top, middle, bottom].
     # Empty unless conductivity was computed. Bands are by pore count, so these
     # shares vary per plate and are themselves a reported result.
