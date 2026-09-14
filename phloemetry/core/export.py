@@ -58,6 +58,51 @@ def pores_dataframe(result: ImageAnalysisResult) -> pd.DataFrame:
         "exclude_reason", "source", "k_contribution_pct", "k_contribution_band"])
 
 
+def _k_input(result, name: str):
+    """A conductivity input, blank unless k was actually computed."""
+    cp = getattr(result.params, "conductivity", None)
+    if cp is None or not cp.is_usable():
+        return None
+    return getattr(cp, name, None)
+
+
+def _k_band_low_pct(result):
+    t, m = _k_input(result, "contribution_top_pct"), _k_input(result, "contribution_mid_pct")
+    return None if t is None or m is None else max(0.0, 100.0 - t - m)
+
+
+def _estimates(result) -> dict:
+    """Image-level estimates for the summary sheet, summed over plates.
+
+    Blank when the feature was off; ``n/a`` when it ran and was declined, so a
+    blank never hides a refusal.
+    """
+    recs = [pl.reconstruction for pl in result.plates
+            if getattr(pl, "reconstruction", None) is not None]
+    good = [r for r in recs if r.ok and r.conductivity_k_um2 is not None]
+    out = {"Estimated Intact k (µm²)": "", "Estimated Plate Area (µm²)": ""}
+    if recs:
+        out["Estimated Intact k (µm²)"] = (
+            round(sum(r.conductivity_k_um2 for r in good), 4) if good else "n/a")
+        out["Estimated Plate Area (µm²)"] = (
+            round(sum(r.reconstructed_area_um2 for r in good), 4) if good else "n/a")
+    tilts = [pl.tilt for pl in result.plates if getattr(pl, "tilt", None) is not None]
+    goodt = [t for t in tilts if t.ok and t.conductivity_k_um2 is not None]
+    out.update({"Tilt Corrected k (µm²)": "", "Plate Angle (°)": "",
+                "Tilt Corrected Plate Area (µm²)": "", "Tilt Correction Basis": ""})
+    if tilts:
+        if goodt:
+            out["Tilt Corrected k (µm²)"] = round(sum(t.conductivity_k_um2 for t in goodt), 4)
+            out["Plate Angle (°)"] = round(sum(t.theta_deg for t in goodt) / len(goodt), 1)
+            out["Tilt Corrected Plate Area (µm²)"] = round(
+                sum(t.corrected_plate_area_um2 for t in goodt), 4)
+            out["Tilt Correction Basis"] = ", ".join(sorted({getattr(t, "basis", "measured") for t in goodt}))
+        else:
+            for k in ("Tilt Corrected k (µm²)", "Plate Angle (°)", "Tilt Corrected Plate Area (µm²)"):
+                out[k] = "n/a"
+    return out
+
+
 def plates_dataframe(result: ImageAnalysisResult) -> pd.DataFrame:
     rows = []
     for pl in result.plates:
@@ -75,6 +120,11 @@ def plates_dataframe(result: ImageAnalysisResult) -> pd.DataFrame:
             "max_pore_area_um2": s.max_area_um2,
             "conductivity_k_um2": pl.conductivity_k_um2,
             "conductivity_k_without_entrance_um2": getattr(pl, "conductivity_k_plain_um2", None),
+            "sieve_plate_thickness_lp_um": _k_input(result, "plate_thickness_um"),
+            "sieve_element_length_l_um": _k_input(result, "sieve_element_length_um"),
+            "k_band_top_pct": _k_input(result, "contribution_top_pct"),
+            "k_band_mid_pct": _k_input(result, "contribution_mid_pct"),
+            "k_band_low_pct": _k_band_low_pct(result),
             "k_share_top_band": (pl.contribution_band_shares[0]
                                  if len(pl.contribution_band_shares) == 3 else None),
             "k_share_mid_band": (pl.contribution_band_shares[1]
@@ -94,6 +144,8 @@ def plates_dataframe(result: ImageAnalysisResult) -> pd.DataFrame:
             "reconstructed_plate_area_um2": None if rc is None else rc.reconstructed_area_um2,
             "conductivity_k_reconstructed_um2": None if rc is None else rc.conductivity_k_um2,
             "estimated_missing_pores": None if rc is None else rc.estimated_missing_pores,
+            "reconstruction_observed_plate_term": None if rc is None else getattr(rc, "observed_weight", None),
+            "reconstruction_missing_plate_term": None if rc is None else getattr(rc, "estimated_missing_weight", None),
             "reconstruction_notes": None if rc is None else " | ".join(rc.notes),
         })
         tl = pl.tilt
@@ -103,6 +155,9 @@ def plates_dataframe(result: ImageAnalysisResult) -> pd.DataFrame:
             "tilt_cos_theta": None if tl is None else tl.cos_theta,
             "tilt_corrected_plate_area_um2": None if tl is None else tl.corrected_plate_area_um2,
             "conductivity_k_tilt_corrected_um2": None if tl is None else tl.conductivity_k_um2,
+            # "reconstructed" when the correction was applied to the intact-plate
+            # estimate rather than the measured (possibly cut) plate.
+            "tilt_basis": None if tl is None else getattr(tl, "basis", "measured"),
             # True means the corrected k is a lower bound: at this angle the plate
             # thickness hides part of every pore aperture before measurement.
             "tilt_k_is_lower_bound": None if tl is None else tl.severe_bore_occlusion,
@@ -184,7 +239,12 @@ def export_excel(result: ImageAnalysisResult, path: str | Path) -> Path:
 _IMG_COLS = ["ImageID", "Tube Area (µm²)", "Plate Area (µm²)", "Number of Pores",
              "Total Pore Area (µm²)", "Porosity", "Mean Pore Area (µm²)",
              "Min Pore Area (µm²)", "Max Pore Area (µm²)", "Median Pore Area (µm²)",
-             "Conductivity k (µm²)", "Conductivity k without entrance term (µm²)"]
+             "Conductivity k (µm²)", "Conductivity k without entrance term (µm²)",
+             "Sieve Plate Thickness lp (µm)", "Sieve Element Length l (µm)",
+             "Top Band Share of k", "Middle Band Share of k", "Bottom Band Share of k",
+             "Estimated Intact k (µm²)", "Estimated Plate Area (µm²)",
+             "Tilt Corrected k (µm²)", "Plate Angle (°)", "Tilt Corrected Plate Area (µm²)",
+             "Tilt Correction Basis"]
 _PORE_COLS = ["Pore Label", "Pore Area (µm²)"]
 
 
@@ -219,7 +279,23 @@ def _image_summary(result: ImageAnalysisResult) -> dict:
         "Median Pore Area (µm²)": round(s.median_area_um2, 4),
         "Conductivity k (µm²)": k_total,
         "Conductivity k without entrance term (µm²)": k_plain_total,
+        "Sieve Plate Thickness lp (µm)": _blank(_k_input(result, "plate_thickness_um")),
+        "Sieve Element Length l (µm)": _blank(_k_input(result, "sieve_element_length_um")),
+        "Top Band Share of k": _share(result, 0),
+        "Middle Band Share of k": _share(result, 1),
+        "Bottom Band Share of k": _share(result, 2),
+        **_estimates(result),
     }
+
+
+def _blank(v):
+    return "" if v is None else v
+
+
+def _share(result, i: int):
+    shares = [pl.contribution_band_shares for pl in result.plates
+              if len(getattr(pl, "contribution_band_shares", []) or []) == 3]
+    return round(sum(x[i] for x in shares) / len(shares), 4) if shares else ""
 
 
 def project_summary_df(results) -> pd.DataFrame:

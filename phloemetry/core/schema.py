@@ -316,6 +316,11 @@ class PlateReconstructionRecord(BaseModel):
     gap_uniformity: Optional[float] = None
     conductivity_k_um2: Optional[float] = None
     estimated_missing_pores: Optional[float] = None
+    # Plate conductance terms (sum of per-pore weights, Sampson form): what was
+    # measured on the visible pores and what the missing part is estimated to
+    # add. Kept so the tilt correction can be built on the intact estimate.
+    observed_weight: Optional[float] = None
+    estimated_missing_weight: Optional[float] = None
     # Outline of the estimated intact plate, for drawing over the image.
     reconstructed_polygon: Polygon = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
@@ -344,6 +349,11 @@ class PlateTiltRecord(BaseModel):
     severe_bore_occlusion: bool = False
     corrected_plate_area_um2: Optional[float] = None
     conductivity_k_um2: Optional[float] = None
+    # "measured": the correction undoes the foreshortening of the measured
+    # plate. "reconstructed": the intact-plate estimate was on and accepted, so
+    # the correction is applied to that estimate instead (tilted plates are the
+    # ones most often cut through, so the two estimates belong together).
+    basis: str = "measured"
     notes: list[str] = Field(default_factory=list)
 
 

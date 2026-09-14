@@ -42,6 +42,19 @@
   Pores). The two Sampson lines and every estimate carry a fixed colour code:
   label in the default top-band orange, value in the default middle-band amber.
 - **Hand tool** has a proper open-hand glyph.
+- **Tilt correction builds on the intact-plate estimate** when reconstruction
+  is on and accepted: the corrected area is the intact area un-foreshortened
+  and the corrected k includes the estimated missing conductance (tilted
+  plates are the ones most often cut through). The tilt record and export
+  carry `tilt_basis` = `measured` / `reconstructed`.
+- **Save / Next ribbon floats** like the edit ribbon: drag it by its grip out
+  of the way; either ribbon can be moved mid-trace without disturbing the
+  tool, and a moved ribbon stays where it was put.
+- **Export** gains lp, l, the band percentages and shares, the intact-plate
+  and tilt estimates (and their basis) on the Summary sheet and per plate.
+- Results labels: *Sieve-tube specific conductivity (k)*, *Sieve Plate
+  Thickness (lp)*, *Sieve Element Length (l)*, *Top 15% Pore contribution to
+  'k'* (and Middle / Bottom).
 - **Edit ribbon**: every tool now carries its name under its glyph (Delete,
   Exclude, Wand, Outline, Tube, Plate, Intact, Cut away), the region tools have
   drawn glyphs instead of tiny words, and the intact-plate tool no longer shows

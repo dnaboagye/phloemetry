@@ -684,14 +684,14 @@ class ResultsPanel(QWidget):
         kp = [pl.conductivity_k_plain_um2 for pl in plates
               if getattr(pl, "conductivity_k_plain_um2", None) is not None]
         cp = getattr(result.params, "conductivity", None)
-        rows = [cls._section("Sieve-tube specific conductivity"),
+        rows = [cls._section("Sieve-tube specific conductivity (k)"),
                 cls._row("With Sampson Entrance", f"{sum(ks):.3f} µm²", accent=True, indent=1)]
         if kp:
             rows.append(cls._row("Without Sampson Entrance", f"{sum(kp):.3f} µm²",
                                  accent=True, indent=1))
         if cp is not None:
-            rows.append(cls._row("lp", f"{cp.plate_thickness_um:g} µm"))
-            rows.append(cls._row("l", f"{cp.sieve_element_length_um:g} µm"))
+            rows.append(cls._row("Sieve Plate Thickness (lp)", f"{cp.plate_thickness_um:g} µm"))
+            rows.append(cls._row("Sieve Element Length (l)", f"{cp.sieve_element_length_um:g} µm"))
 
         shares = [pl.contribution_band_shares for pl in plates
                   if len(getattr(pl, "contribution_band_shares", []) or []) == 3]
@@ -700,9 +700,9 @@ class ResultsPanel(QWidget):
             top, mid, low = (sum(x[k] for x in shares) / n for k in range(3))
             t = getattr(cp, "contribution_top_pct", 15.0) if cp else 15.0
             m = getattr(cp, "contribution_mid_pct", 60.0) if cp else 60.0
-            rows.append(cls._row(f"Top {t:g}%", f"{top * 100:.1f}%"))
-            rows.append(cls._row(f"Middle {m:g}%", f"{mid * 100:.1f}%"))
-            rows.append(cls._row(f"Bottom {100 - t - m:g}%", f"{low * 100:.1f}%"))
+            rows.append(cls._row(f"Top {t:g}% Pore contribution to 'k'", f"{top * 100:.1f}%"))
+            rows.append(cls._row(f"Middle {m:g}% Pore contribution to 'k'", f"{mid * 100:.1f}%"))
+            rows.append(cls._row(f"Bottom {100 - t - m:g}% Pore contribution to 'k'", f"{low * 100:.1f}%"))
 
         recs = [pl.reconstruction for pl in plates
                 if getattr(pl, "reconstruction", None) is not None]

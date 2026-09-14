@@ -21,13 +21,81 @@ from PySide6.QtWidgets import (
 )
 
 
-class FloatingToolRibbon(QFrame):
+class _FloatingFrame(QFrame):
+    """A panel that floats over the canvas and can be dragged out of the way.
+
+    Both ribbons share this. Dragging happens on the frame itself (the grip,
+    the title, the padding); the buttons keep their clicks. The ribbon is a
+    separate widget over the canvas, so moving it never reaches the canvas:
+    a polygon being traced or a scale bar being drawn stays exactly where it
+    was, and the tool continues once the pointer is back on the image.
+
+    A ribbon the user has moved stays where it was put; only one that has
+    never been moved is auto-placed, and either is kept inside the canvas
+    when the canvas resizes.
+    """
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setCursor(Qt.OpenHandCursor)
+        self._drag_offset: QPoint | None = None
+        self._user_moved = False
+        parent.installEventFilter(self)
+
+    def _grip(self) -> QLabel:
+        handle = QLabel("⠿")
+        handle.setStyleSheet("color:#8A94A6;font-size:16px;")
+        handle.setToolTip("Drag to move this ribbon")
+        return handle
+
+    # ---- dragging (anywhere on the frame that isn't a button) ---- #
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._drag_offset = event.position().toPoint()
+            self.setCursor(Qt.ClosedHandCursor)
+
+    def mouseMoveEvent(self, event):
+        if self._drag_offset is not None:
+            new = self.mapToParent(event.position().toPoint() - self._drag_offset)
+            p = self.parent()
+            nx = min(max(0, new.x()), max(0, p.width() - self.width()))
+            ny = min(max(0, new.y()), max(0, p.height() - self.height()))
+            self.move(nx, ny)
+            self._user_moved = True
+
+    def mouseReleaseEvent(self, event):
+        self._drag_offset = None
+        self.setCursor(Qt.OpenHandCursor)
+
+    # ---- staying on the canvas ---- #
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._keep_inside()
+
+    def eventFilter(self, obj, event):
+        # The canvas narrows when the side panel takes its width, after the
+        # ribbon was placed against the old edge.
+        if obj is self.parent() and event.type() == QEvent.Resize:
+            self._keep_inside()
+        return super().eventFilter(obj, event)
+
+    def _keep_inside(self, margin: int = 14):
+        """Stay within the canvas: grown after placement, or the canvas shrank."""
+        p = self.parent()
+        if p is None or p.width() <= 0:
+            return
+        x = min(self.x(), p.width() - self.width() - margin)
+        y = min(self.y(), max(0, p.height() - self.height() - margin))
+        if (x, y) != (self.x(), self.y()):
+            self.move(max(0, x), max(0, y))
+
+
+class FloatingToolRibbon(_FloatingFrame):
     def __init__(self, parent):
         super().__init__(parent)
         self.setObjectName("Ribbon")
         self.setStyleSheet(
             "#Ribbon{background:#171C24;border:1px solid #2A323D;border-radius:10px;}")
-        self.setCursor(Qt.OpenHandCursor)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(6, 4, 10, 4)
         lay.setSpacing(2)
@@ -36,17 +104,11 @@ class FloatingToolRibbon(QFrame):
         # and a frame sized before that clipped the last tool.
         lay.setSizeConstraint(QLayout.SetFixedSize)
 
-        self._handle = QLabel("⠿")
-        self._handle.setStyleSheet("color:#8A94A6;font-size:16px;")
-        self._handle.setToolTip("Drag to move")
-        lay.addWidget(self._handle)
-
+        lay.addWidget(self._grip())
         title = QLabel("Edit")
         title.setStyleSheet("color:#8A94A6;font-weight:600;margin-right:4px;")
         lay.addWidget(title)
         self._lay = lay
-        self._drag_offset: QPoint | None = None
-        parent.installEventFilter(self)
 
     def add_action(self, action: QAction, label: str | None = None) -> QToolButton:
         """Add a tool: its glyph with its name underneath.
@@ -68,52 +130,16 @@ class FloatingToolRibbon(QFrame):
         return btn
 
     def place_top_right(self, margin: int = 14):
+        if self._user_moved:
+            self._keep_inside(margin)
+            return
         self._lay.activate()
         self.adjustSize()
         p = self.parent()
         self.move(max(margin, p.width() - self.width() - margin), margin)
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self._keep_inside()
 
-    def eventFilter(self, obj, event):
-        # The canvas narrows when the side panel takes its width, after the
-        # ribbon was placed against the old edge.
-        if obj is self.parent() and event.type() == QEvent.Resize:
-            self._keep_inside()
-        return super().eventFilter(obj, event)
-
-    def _keep_inside(self, margin: int = 14):
-        """Stay within the canvas: grown after placement, or the canvas shrank."""
-        p = self.parent()
-        if p is None or p.width() <= 0:
-            return
-        x = min(self.x(), p.width() - self.width() - margin)
-        y = min(self.y(), max(0, p.height() - self.height()))
-        if (x, y) != (self.x(), self.y()):
-            self.move(max(0, x), max(0, y))
-
-    # ---- dragging (anywhere on the frame that isn't a button) ---- #
-    def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton:
-            self._drag_offset = event.position().toPoint()
-            self.setCursor(Qt.ClosedHandCursor)
-
-    def mouseMoveEvent(self, event):
-        if self._drag_offset is not None:
-            new = self.mapToParent(event.position().toPoint() - self._drag_offset)
-            p = self.parent()
-            nx = min(max(0, new.x()), max(0, p.width() - self.width()))
-            ny = min(max(0, new.y()), max(0, p.height() - self.height()))
-            self.move(nx, ny)
-
-    def mouseReleaseEvent(self, event):
-        self._drag_offset = None
-        self.setCursor(Qt.OpenHandCursor)
-
-
-class NavRibbon(QFrame):
+class NavRibbon(_FloatingFrame):
     """Fixed bottom-right ribbon for annotation save/navigation.
 
     A single open image gets just **Save**. When a project is active the ribbon
@@ -139,6 +165,8 @@ class NavRibbon(QFrame):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(8, 6, 8, 6)
         lay.setSpacing(6)
+        lay.setSizeConstraint(QLayout.SetFixedSize)
+        lay.addWidget(self._grip())
 
         from .icons import tool_icon
         self.btn_prev = QPushButton(tool_icon("prev"), " Previous")
@@ -200,6 +228,9 @@ class NavRibbon(QFrame):
         self.adjustSize()
 
     def place_bottom_right(self, margin: int = 14):
+        if self._user_moved:
+            self._keep_inside(margin)
+            return
         self.adjustSize()
         p = self.parent()
         self.move(max(margin, p.width() - self.width() - margin),

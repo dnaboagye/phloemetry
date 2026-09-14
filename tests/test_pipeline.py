@@ -115,3 +115,41 @@ def test_pipeline_reports_k_with_and_without_the_entrance_term_and_keeps_pores_i
     outside = [p for p in res.pores if p.exclude_reason == "outside plate"]
     assert len(outside) == 1 and outside[0].excluded
     assert sum(1 for p in res.pores if not p.excluded) == 2
+
+
+def test_tilt_correction_builds_on_the_intact_estimate_when_reconstruction_is_on(monkeypatch):
+    """With an accepted reconstruction the corrected area is the intact area
+    un-foreshortened, and the corrected k includes the missing conductance."""
+    from phloemetry.core import pipeline, tilt as tilt_ops
+    from phloemetry.core.schema import (AnalysisParams, ConductivityParams, PlateMeasurement,
+                                        PlateReconstructionRecord, PoreMeasurement)
+
+    class Est:
+        ok = True; cos_theta = 0.5; theta_deg = 60.0; axis_deg = 0.0; outline_ratio = 2.0
+        angle_disagreement_deg = 1.0; orientation_signal = 0.9; bore_offset_ratio = 0.1
+        severe_bore_occlusion = False; notes = []; area_factor = 2.0
+    monkeypatch.setattr(tilt_ops, "estimate_tilt", lambda *a, **k: Est())
+    params = AnalysisParams(conductivity=ConductivityParams(
+        enabled=True, sieve_element_length_um=300.0, plate_thickness_um=0.19, correct_tilt=True))
+    pores = [PoreMeasurement(id=i, area_um2=0.5, area_px=100, perimeter_um=2.5,
+                             equivalent_diameter_um=0.8, centroid_px=(10.0 * i, 10.0),
+                             eccentricity=0.1, solidity=0.95, edge_touching=False,
+                             polygon=[(0, 0), (1, 0), (1, 1)], plate_id=1) for i in range(1, 6)]
+    plate = PlateMeasurement(id=1, area_um2=100.0, perimeter_um=40.0, centroid_px=(50.0, 50.0),
+                             polygon=[(0, 0), (10, 0), (10, 10)], tube_id=1)
+    measured = pipeline.compute_plate_tilt(plate, pores, params)
+    assert measured.basis == "measured" and abs(measured.corrected_plate_area_um2 - 200.0) < 1e-9
+
+    plate.reconstruction = PlateReconstructionRecord(
+        ok=True, reconstructed_area_um2=150.0, visible_fraction=0.67, conductivity_k_um2=1.0,
+        observed_weight=0.01, estimated_missing_weight=0.005)
+    recon = pipeline.compute_plate_tilt(plate, pores, params)
+    assert recon.basis == "reconstructed"
+    assert abs(recon.corrected_plate_area_um2 - 300.0) < 1e-9
+    assert recon.conductivity_k_um2 > measured.conductivity_k_um2 * 0.0  # computed
+    # Missing conductance adds to the plate term, so k rises above the
+    # visible-pores-only correction on the same (intact) area.
+    from phloemetry.core import conductivity as c
+    visible_only = c.sieve_tube_specific_conductivity(
+        [p.area_um2 * 2.0 for p in pores], 300.0, 300.0, 0.19, entrance_correction=True)
+    assert recon.conductivity_k_um2 > visible_only
