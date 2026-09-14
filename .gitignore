@@ -58,3 +58,7 @@ packaging/icons/icon_1024.png
 ~$*.docx
 /Plate Reconstruction/
 /training_runs/
+
+# Third-party skill package kept out of the repo
+/UI-UX Skill/
+/.claude/skills/

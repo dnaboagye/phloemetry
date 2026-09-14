@@ -1337,6 +1337,10 @@ class MainWindow(QMainWindow):
             centroid_px=meas.centroid_px, edge_touching=meas.edge_touching,
             source=MeasurementSource.MANUAL, polygon=meas.polygon)]
         if redetect:
+            # A redraw re-runs the detector (a second or two): say so, since a
+            # silent pause after the double-click reads as nothing happening.
+            self.statusBar().showMessage("Tube set; re-detecting the plate and pores inside it…")
+            QApplication.processEvents()
             QApplication.setOverrideCursor(Qt.WaitCursor)
             try:
                 pores, plate_poly = detect_pores_in_region(
@@ -1375,6 +1379,8 @@ class MainWindow(QMainWindow):
             tube_id=1, polygon=meas.polygon)]
 
         if redetect:
+            self.statusBar().showMessage("Plate set; re-detecting the pores inside it…")
+            QApplication.processEvents()
             QApplication.setOverrideCursor(Qt.WaitCursor)
             try:
                 # Detect within the plate the user just drew. The plate polygon

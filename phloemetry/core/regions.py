@@ -47,12 +47,15 @@ def detect_pores_in_region(
     if not region_mask.any():
         return [], list(region_polygon)
 
-    # Use the same detector as the current strategy, so re-detecting pores after a
-    # tube adjustment keeps using the model when the model strategy is selected.
+    # The same detector as the analysis, run the same way (training-scale
+    # resampling, the model's own merge rule), so a tube or plate redraw
+    # selects pores exactly as the initial run would inside that region.
     if params.strategy == DetectionStrategyName.MODEL and params.model_name:
-        from ..ml.predictor import OnnxPredictor
-        prob = OnnxPredictor(params.model_name).predict(gray_roi)
-        labels = pore_ops.pores_from_probability(prob, region_mask, cal, params.pores)
+        from .strategy import ModelStrategy, get_strategy
+        strat = get_strategy(params)
+        assert isinstance(strat, ModelStrategy)
+        prob = strat.pore_probability(gray_roi, cal)
+        labels = pore_ops.pores_from_probability(prob, region_mask, cal, strat.pore_params(params))
     else:
         pore_gray = preprocessing.pore_contrast_image(
             gray_roi,

@@ -29,6 +29,19 @@
 - **Side panel width is yours.** It opens at 380 px and no longer widens or
   narrows with its text; drag the splitter and the width is remembered
   (`side_panel_width` in prefs).
+- **Tube and plate redraws select pores exactly as the analysis does.** The
+  redraw route ran the model at native resolution and without the model's
+  merge rule, so on fine images it was a different, poorer detector and the
+  hull plate that followed was wrong. Both routes now share
+  `ModelStrategy.pore_probability` (training-scale resampling) and
+  `pore_params`; the ONNX session is cached, so a redraw no longer reloads the
+  network. On PTRC 1026 a tube redraw reproduces the analysis: 105 pores,
+  plate 420.2 µm².
+- **Results tab** is a sectioned label/value table (Sieve tube, Sieve plate,
+  Sieve-tube specific conductivity, Estimated intact plate, Tilt correction,
+  Pores). The two Sampson lines and every estimate carry a fixed colour code:
+  label in the default top-band orange, value in the default middle-band amber.
+- **Hand tool** has a proper open-hand glyph.
 - **Edit ribbon**: every tool now carries its name under its glyph (Delete,
   Exclude, Wand, Outline, Tube, Plate, Intact, Cut away), the region tools have
   drawn glyphs instead of tiny words, and the intact-plate tool no longer shows

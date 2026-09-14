@@ -312,3 +312,25 @@ def test_pore_only_model_skips_the_oversplit_merge_but_multichannel_keeps_it(mon
     ModelStrategy(predictor=One(), region_predictor=Three()).detect(gray, cal, AnalysisParams())
     ModelStrategy(predictor=Three()).detect(gray, cal, AnalysisParams())
     assert seen == [False, True]
+
+
+def test_pore_probability_runs_at_training_scale_and_returns_full_resolution():
+    """The redraw routes share this with the analysis: on an image finer than
+    the training scale the network sees the downscaled frame, and the map
+    comes back at the image's own size."""
+    import numpy as np
+    from phloemetry.core.schema import Calibration, CalibrationSource
+    from phloemetry.core.strategy import ModelStrategy
+    seen = []
+    class Spy:
+        n_channels = 1
+        def predict(self, g):
+            seen.append(g.shape); return np.zeros(g.shape, np.float32)
+    strat = ModelStrategy(predictor=Spy(), train_um_per_px=0.0358)
+    fine = Calibration(um_per_px_x=0.0096, um_per_px_y=0.0096, source=CalibrationSource.MANUAL_ENTRY)
+    prob = strat.pore_probability(np.zeros((400, 600), np.uint8), fine)
+    assert prob.shape == (400, 600)
+    assert seen[-1][0] < 200 and seen[-1][1] < 300          # ran ~0.27x
+    coarse = Calibration(um_per_px_x=0.04, um_per_px_y=0.04, source=CalibrationSource.MANUAL_ENTRY)
+    strat.pore_probability(np.zeros((400, 600), np.uint8), coarse)
+    assert seen[-1] == (400, 600)                            # not upscaled

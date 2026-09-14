@@ -175,8 +175,7 @@ class ModelStrategy(DetectionStrategy):
             return self._region_predictor
         if not self.region_model:
             return None
-        from ..ml.predictor import OnnxPredictor
-        rp = OnnxPredictor(self.region_model)
+        rp = _load_predictor(self.region_model)
         self._region_predictor = rp if getattr(rp, "n_channels", 1) >= 3 else None
         return self._region_predictor
 
@@ -263,9 +262,48 @@ class ModelStrategy(DetectionStrategy):
             raise ValueError(
                 "No model selected. Train a model with 'phloemetry train', then "
                 "choose it in the Analysis tab (or pass --model).")
-        from ..ml.predictor import OnnxPredictor
-        self._predictor = OnnxPredictor(self.model_name)
+        self._predictor = _load_predictor(self.model_name)
         return self._predictor
+
+    def pore_probability(self, gray_roi: np.ndarray, cal: Calibration) -> np.ndarray:
+        """The pore channel at full resolution, run at the training scale.
+
+        The one place pore evidence comes from, so the initial analysis and a
+        tube or plate redraw select pores the same way (the redraw route used
+        to run the model at native resolution, which on fine images is a
+        different, poorer detector).
+        """
+        predictor = self._get_predictor()
+        h, w = gray_roi.shape[:2]
+        factor = self._inference_factor(cal)
+        if factor < 1.0:
+            nh = max(self.MIN_SIDE_PX, int(round(h * factor)))
+            nw = max(self.MIN_SIDE_PX, int(round(w * factor)))
+            run_img = cv2.resize(gray_roi, (nw, nh), interpolation=cv2.INTER_AREA)
+        else:
+            run_img = gray_roi
+        n_ch = getattr(predictor, "n_channels", 1)
+        if n_ch >= 3 and hasattr(predictor, "predict_all"):
+            prob = predictor.predict_all(run_img)[0]
+        else:
+            prob = predictor.predict(run_img)
+        if run_img is not gray_roi:
+            prob = cv2.resize(np.asarray(prob, np.float32), (w, h), interpolation=cv2.INTER_LINEAR)
+        return prob
+
+    def pore_params(self, params: AnalysisParams):
+        """The pore parameters this model runs with (the over-split merge rule)."""
+        n_ch = getattr(self._get_predictor(), "n_channels", 1)
+        pore_params = params.pores
+        if n_ch < 3 and getattr(pore_params, "merge_oversplit", True):
+            # Pore-only models (v1's network, i.e. v1 and v2) get no over-split
+            # rejoin. Measured on 4,019 reviewed pores: their masks fuse real
+            # neighbours across thin walls, so the watershed cuts are mostly
+            # right (31 over-splits in total) and the rejoin rule undid 42
+            # correct splits for 19 fixes. Multi-channel models (v2.1: 248
+            # fixes for 24) and the classical path keep it.
+            pore_params = pore_params.model_copy(update={"merge_oversplit": False})
+        return pore_params
 
     def detect(self, gray_roi: np.ndarray, cal: Calibration, params: AnalysisParams,
                progress: Optional[ProgressFn] = None) -> DetectionOutput:
@@ -336,15 +374,8 @@ class ModelStrategy(DetectionStrategy):
 
         # --- Pores inside the tube (learned pore evidence) ---
         report(72, "Segmenting pores")
-        pore_params = params.pores
-        if n_ch < 3 and getattr(pore_params, "merge_oversplit", True):
-            # Pore-only models (v1) get no over-split rejoin. Measured on 4,019
-            # reviewed pores: v1's masks fuse real neighbours across thin walls,
-            # so its watershed cuts are mostly right (31 over-splits in total) and
-            # the rejoin rule undid 42 correct splits for 19 fixes. Multi-channel
-            # models (v2.1: 248 fixes for 24) and the classical path keep it.
-            pore_params = pore_params.model_copy(update={"merge_oversplit": False})
-        pore_labels = pore_ops.pores_from_probability(pore_prob, tube_mask, cal, pore_params)
+        pore_labels = pore_ops.pores_from_probability(
+            pore_prob, tube_mask, cal, self.pore_params(params))
 
         # --- Plate ---
         # Default: the convex hull of the pores, clipped to the tube. That is the
@@ -365,6 +396,23 @@ class ModelStrategy(DetectionStrategy):
 
         det = PlateDetection(plate_mask=plate_mask, tube_mask=tube_mask, pore_labels=pore_labels)
         return DetectionOutput(plates=[det], tubes=[tube_mask], preprocessed=pre)
+
+
+_PREDICTORS: dict[str, object] = {}
+
+
+def _load_predictor(model_path: str):
+    """One ONNX session per model file for the process.
+
+    A tube or plate redraw re-detects pores; loading the network again for
+    every redraw made each one a multi-second wait for nothing.
+    """
+    key = str(Path(model_path).resolve())
+    pred = _PREDICTORS.get(key)
+    if pred is None:
+        from ..ml.predictor import OnnxPredictor
+        pred = _PREDICTORS[key] = OnnxPredictor(model_path)
+    return pred
 
 
 #: What a model without a card (or a card without a profile) does: the

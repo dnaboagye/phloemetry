@@ -30,6 +30,8 @@ QToolButton {{
 QToolButton:hover {{ background: {SURFACE_2}; border-color: {BORDER}; }}
 QToolButton:checked {{ background: {PRIMARY}; border-color: {PRIMARY}; }}
 QToolButton:pressed {{ background: {SURFACE_2}; }}
+/* Keyboard focus is shown the same way everywhere: a primary-blue border. */
+QToolButton:focus {{ border-color: {PRIMARY}; }}
 
 QDockWidget {{ titlebar-close-icon: none; color: {TEXT}; }}
 QDockWidget::title {{
@@ -56,7 +58,9 @@ QPushButton {{
     border-radius: 8px; padding: 7px 12px; font-weight: 600;
 }}
 QPushButton:hover {{ border-color: {PRIMARY}; }}
+QPushButton:focus {{ border-color: {PRIMARY}; outline: none; }}
 QPushButton:pressed {{ background: {BORDER}; }}
+QPushButton:disabled {{ color: {MUTED}; border-color: {BORDER}; background: {SURFACE}; }}
 QPushButton#Primary {{ background: {PRIMARY}; border-color: {PRIMARY}; color: white; }}
 QPushButton#Primary:hover {{ background: #1D4ED8; }}
 
@@ -103,6 +107,8 @@ QCheckBox::indicator {{
     background: {SURFACE_2};
 }}
 QCheckBox::indicator:checked {{ background: {PRIMARY}; border-color: {PRIMARY}; }}
+QCheckBox::indicator:hover, QCheckBox:focus::indicator {{ border-color: {PRIMARY}; }}
+QCheckBox:disabled {{ color: {MUTED}; }}
 
 QTableWidget {{
     background: {SURFACE}; alternate-background-color: {SURFACE_2};
@@ -112,7 +118,10 @@ QHeaderView::section {{
     background: {SURFACE_2}; color: {MUTED}; padding: 5px; border: none;
     border-bottom: 1px solid {BORDER}; font-weight: 600;
 }}
+QTableWidget::item {{ padding: 2px 6px; }}
+QTableWidget::item:hover {{ background: {BORDER}; }}
 QTableWidget::item:selected {{ background: {PRIMARY}; color: white; }}
+QTableWidget QTableCornerButton::section {{ background: {SURFACE_2}; border: none; }}
 
 QMenu {{ background: {SURFACE_2}; color: {TEXT}; border: 1px solid {BORDER}; padding: 4px; }}
 QMenu::item {{ padding: 6px 20px; border-radius: 4px; }}

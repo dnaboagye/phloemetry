@@ -69,11 +69,40 @@ def _tint(p, alpha: int) -> QPen:
 # Navigation / view tools
 # --------------------------------------------------------------------------- #
 def _hand(p):
-    # Open hand: palm with three fingers and a thumb, rounded and even.
-    p.drawRoundedRect(QRectF(8.5, 12.5, 9.5, 8.5), 3.2, 3.2)
-    for x, top in ((10.4, 7.0), (13.2, 5.8), (16.0, 7.0)):
-        p.drawLine(QPointF(x, 13.0), QPointF(x, top))
-    p.drawLine(QPointF(18.0, 13.5), QPointF(20.2, 10.6))
+    # Open hand seen from the palm: one closed outline running up and down
+    # four fingers, then round the thumb, so it reads as a hand rather than a
+    # box with sticks. Finger tips are round caps on the outline itself.
+    from PySide6.QtGui import QPainterPath
+    path = QPainterPath()
+    path.moveTo(7.6, 21.6)                         # heel of the hand, left
+    path.lineTo(7.6, 14.0)
+    # thumb: out to the left and back
+    path.cubicTo(7.6, 12.0, 4.2, 10.4, 3.9, 12.6)
+    path.cubicTo(3.7, 14.0, 6.0, 15.2, 7.2, 16.6)
+    path.moveTo(7.6, 14.0)
+    # index
+    path.lineTo(7.6, 8.2)
+    path.cubicTo(7.6, 6.2, 10.4, 6.2, 10.4, 8.2)
+    path.lineTo(10.4, 12.6)
+    # middle
+    path.moveTo(10.4, 12.6)
+    path.lineTo(10.4, 5.8)
+    path.cubicTo(10.4, 3.8, 13.2, 3.8, 13.2, 5.8)
+    path.lineTo(13.2, 12.6)
+    # ring
+    path.moveTo(13.2, 12.6)
+    path.lineTo(13.2, 6.8)
+    path.cubicTo(13.2, 4.8, 16.0, 4.8, 16.0, 6.8)
+    path.lineTo(16.0, 12.6)
+    # little
+    path.moveTo(16.0, 12.6)
+    path.lineTo(16.0, 9.0)
+    path.cubicTo(16.0, 7.0, 18.8, 7.0, 18.8, 9.0)
+    path.lineTo(18.8, 15.0)
+    # palm down to the wrist and back to the heel
+    path.cubicTo(18.8, 19.4, 16.4, 21.6, 13.0, 21.6)
+    path.lineTo(7.6, 21.6)
+    p.drawPath(path)
 
 
 def _zoom(p):

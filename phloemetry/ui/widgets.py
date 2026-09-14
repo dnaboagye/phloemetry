@@ -639,11 +639,38 @@ class ResultsPanel(QWidget):
         header.setDefaultAlignment(Qt.AlignCenter | Qt.TextWordWrap)
         header.setMinimumHeight(42)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        # The "Pore" column is the id, so the row-number gutter said the same
+        # thing twice; rows read as rows, striped and selected whole.
+        self.table.verticalHeader().setVisible(False)
+        self.table.setAlternatingRowColors(True)
+        self.table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.table.setShowGrid(False)
         lay.addWidget(self.table)
 
-    @staticmethod
-    def _k_lines(result) -> str:
-        """The conductivity block: plain ``label: value`` lines, like the pore stats.
+    # Fixed text colours for the conductivity figures and the estimates built
+    # on them: the label in the default top-band orange, the value in the
+    # default middle-band amber. Constants, not the user's band palette.
+    K_LABEL = "#D66014"
+    K_VALUE = "#F6BE64"
+    MUTED = "#8A94A6"
+
+    @classmethod
+    def _row(cls, label: str, value: str, *, accent: bool = False, indent: int = 0) -> str:
+        lab_col = cls.K_LABEL if accent else cls.MUTED
+        val_col = cls.K_VALUE if accent else "#E6EBF2"
+        pad = "&nbsp;" * (3 * indent)
+        return (f"<tr><td style='color:{lab_col};'>{pad}{label}</td>"
+                f"<td align='right' style='color:{val_col};'><b>{value}</b></td></tr>")
+
+    @classmethod
+    def _section(cls, title: str) -> str:
+        return (f"<tr><td colspan='2' style='font-size:4px;'>&nbsp;</td></tr>"
+                f"<tr><td colspan='2' style='color:{cls.MUTED};font-size:11px;'>"
+                f"<b>{title.upper()}</b></td></tr>")
+
+    @classmethod
+    def _k_rows(cls, result) -> str:
+        """The conductivity block as table rows, in the order asked for.
 
         The measured k is given in both forms, the Sampson entrance term
         included (the primary figure, which every estimate below uses) and
@@ -657,14 +684,14 @@ class ResultsPanel(QWidget):
         kp = [pl.conductivity_k_plain_um2 for pl in plates
               if getattr(pl, "conductivity_k_plain_um2", None) is not None]
         cp = getattr(result.params, "conductivity", None)
-        ind = "&nbsp;&nbsp;&nbsp;&nbsp;"
-        lines = ["<b>Sieve-tube specific conductivity</b>",
-                 f"{ind}With Sampson Entrance: <b>{sum(ks):.3f} µm²</b>"]
+        rows = [cls._section("Sieve-tube specific conductivity"),
+                cls._row("With Sampson Entrance", f"{sum(ks):.3f} µm²", accent=True, indent=1)]
         if kp:
-            lines.append(f"{ind}Without Sampson Entrance: <b>{sum(kp):.3f} µm²</b>")
+            rows.append(cls._row("Without Sampson Entrance", f"{sum(kp):.3f} µm²",
+                                 accent=True, indent=1))
         if cp is not None:
-            lines.append(f"lp: {cp.plate_thickness_um:g} µm")
-            lines.append(f"l: {cp.sieve_element_length_um:g} µm")
+            rows.append(cls._row("lp", f"{cp.plate_thickness_um:g} µm"))
+            rows.append(cls._row("l", f"{cp.sieve_element_length_um:g} µm"))
 
         shares = [pl.contribution_band_shares for pl in plates
                   if len(getattr(pl, "contribution_band_shares", []) or []) == 3]
@@ -673,35 +700,39 @@ class ResultsPanel(QWidget):
             top, mid, low = (sum(x[k] for x in shares) / n for k in range(3))
             t = getattr(cp, "contribution_top_pct", 15.0) if cp else 15.0
             m = getattr(cp, "contribution_mid_pct", 60.0) if cp else 60.0
-            lines.append(f"Top {t:g}%: {top * 100:.1f}%")
-            lines.append(f"Middle {m:g}%: {mid * 100:.1f}%")
-            lines.append(f"Bottom {100 - t - m:g}%: {low * 100:.1f}%")
+            rows.append(cls._row(f"Top {t:g}%", f"{top * 100:.1f}%"))
+            rows.append(cls._row(f"Middle {m:g}%", f"{mid * 100:.1f}%"))
+            rows.append(cls._row(f"Bottom {100 - t - m:g}%", f"{low * 100:.1f}%"))
 
         recs = [pl.reconstruction for pl in plates
                 if getattr(pl, "reconstruction", None) is not None]
         if recs:
             good = [r for r in recs if r.ok and r.conductivity_k_um2 is not None]
+            rows.append(cls._section("Estimated intact plate"))
             if good:
-                lines.append(f"Estimated intact k: {sum(r.conductivity_k_um2 for r in good):.3f} µm²")
-                lines.append(f"Estimated plate area: "
-                             f"{sum(r.reconstructed_area_um2 for r in good):.2f} µm²")
+                rows.append(cls._row("Estimated intact k",
+                                     f"{sum(r.conductivity_k_um2 for r in good):.3f} µm²", accent=True))
+                rows.append(cls._row("Estimated plate area",
+                                     f"{sum(r.reconstructed_area_um2 for r in good):.2f} µm²", accent=True))
             else:
-                lines.append("Estimated intact k: n/a")
-                lines.append("Estimated plate area: n/a")
+                rows.append(cls._row("Estimated intact k", "n/a", accent=True))
+                rows.append(cls._row("Estimated plate area", "n/a", accent=True))
 
         tilts = [pl.tilt for pl in plates if getattr(pl, "tilt", None) is not None]
         if tilts:
             good = [t for t in tilts if t.ok and t.conductivity_k_um2 is not None]
+            rows.append(cls._section("Tilt correction"))
             if good:
-                lines.append(f"Tilt corrected k: {sum(t.conductivity_k_um2 for t in good):.3f} µm²")
-                lines.append(f"Plate angle: {sum(t.theta_deg for t in good) / len(good):.0f}°")
-                lines.append(f"Tilt corrected plate area: "
-                             f"{sum(t.corrected_plate_area_um2 for t in good):.2f} µm²")
+                rows.append(cls._row("Tilt corrected k",
+                                     f"{sum(t.conductivity_k_um2 for t in good):.3f} µm²", accent=True))
+                rows.append(cls._row("Plate angle",
+                                     f"{sum(t.theta_deg for t in good) / len(good):.0f}°", accent=True))
+                rows.append(cls._row("Tilt corrected plate area",
+                                     f"{sum(t.corrected_plate_area_um2 for t in good):.2f} µm²", accent=True))
             else:
-                lines.append("Tilt corrected k: n/a")
-                lines.append("Plate angle: n/a")
-                lines.append("Tilt corrected plate area: n/a")
-        return "<br>".join(lines) + "<br>"
+                for lab in ("Tilt corrected k", "Plate angle", "Tilt corrected plate area"):
+                    rows.append(cls._row(lab, "n/a", accent=True))
+        return "".join(rows)
 
     def set_result(self, result: ImageAnalysisResult | None):
         if result is None:
@@ -714,22 +745,29 @@ class ResultsPanel(QWidget):
         tube_area = result.tubes[0].area_um2 if result.tubes else 0.0
         tube_perim = result.tubes[0].perimeter_um if result.tubes else 0.0
         plate_area = result.plates[0].area_um2 if result.plates else 0.0
-        # Conductivity is per plate; summed over plates. Shown only when computed
-        # (it needs sieve element length and plate thickness from the user).
-        k_line = self._k_lines(result)
+        # One label: value per row, sections as small muted headings, so a
+        # heading, a label and a figure never read as one run of text.
+        rows = [
+            self._section("Sieve tube"),
+            self._row("Cross-sectional area", f"{tube_area:.2f} µm²"),
+            self._row("Perimeter", f"{tube_perim:.2f} µm"),
+            self._section("Sieve plate"),
+            self._row("Cross-sectional area", f"{plate_area:.2f} µm²"),
+            self._row("Porosity (pore area / plate area)", f"{porosity:.3f}"),
+            # Conductivity is per plate; summed over plates. Shown only when
+            # computed (it needs l and lp from the user).
+            self._k_rows(result),
+            self._section("Pores"),
+            self._row("Pores", f"{s.count} ({s.excluded_count} excluded)"),
+            self._row("Min pore area", f"{s.min_area_um2:.3f} µm²"),
+            self._row("Max pore area", f"{s.max_area_um2:.3f} µm²"),
+            self._row("Median pore area", f"{s.median_area_um2:.3f} µm²"),
+            self._row("Mean pore area", f"{s.mean_area_um2:.3f} µm²"),
+            self._row("SD of pore area", f"{s.sd_area_um2:.3f} µm²"),
+            self._row("Total pore area", f"{s.total_pore_area_um2:.3f} µm²"),
+        ]
         self.summary.setText(
-            f"<b>Sieve tube</b> — cross-sectional area: <b>{tube_area:.2f} µm²</b><br>"
-            f"&nbsp;&nbsp;perimeter: {tube_perim:.2f} µm<br>"
-            f"<b>Sieve plate</b> — cross-sectional area: <b>{plate_area:.2f} µm²</b><br>"
-            f"Porosity (pore area / plate area): <b>{porosity:.3f}</b><br>"
-            f"{k_line}"
-            f"<hr><b>{s.count}</b> pores ({s.excluded_count} excluded)<br>"
-            f"Min pore area: {s.min_area_um2:.3f} µm²<br>"
-            f"Max pore area: {s.max_area_um2:.3f} µm²<br>"
-            f"Median pore area: {s.median_area_um2:.3f} µm²<br>"
-            f"Mean pore area: {s.mean_area_um2:.3f} µm² "
-            f"<span style='color:#8A94A6;'>(SD {s.sd_area_um2:.3f})</span><br>"
-            f"Total pore area: {s.total_pore_area_um2:.3f} µm²")
+            "<table width='100%' cellspacing='0' cellpadding='1'>" + "".join(rows) + "</table>")
         self.table.setRowCount(len(result.pores))
         for row, p in enumerate(result.pores):
             self.table.setItem(row, 0, QTableWidgetItem(str(p.id)))
