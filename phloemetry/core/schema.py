@@ -321,6 +321,11 @@ class PlateReconstructionRecord(BaseModel):
     # add. Kept so the tilt correction can be built on the intact estimate.
     observed_weight: Optional[float] = None
     estimated_missing_weight: Optional[float] = None
+    # The same estimate without the Sampson entrance term (Mullendore eq. 2
+    # as printed): k and the two plate terms it was built from.
+    conductivity_k_plain_um2: Optional[float] = None
+    observed_weight_plain: Optional[float] = None
+    estimated_missing_weight_plain: Optional[float] = None
     # Outline of the estimated intact plate, for drawing over the image.
     reconstructed_polygon: Polygon = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
@@ -349,6 +354,8 @@ class PlateTiltRecord(BaseModel):
     severe_bore_occlusion: bool = False
     corrected_plate_area_um2: Optional[float] = None
     conductivity_k_um2: Optional[float] = None
+    # Same corrected k without the Sampson entrance term.
+    conductivity_k_plain_um2: Optional[float] = None
     # "measured": the correction undoes the foreshortening of the measured
     # plate. "reconstructed": the intact-plate estimate was on and accepted, so
     # the correction is applied to that estimate instead (tilted plates are the

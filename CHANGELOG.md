@@ -50,6 +50,9 @@
 - **Save / Next ribbon floats** like the edit ribbon: drag it by its grip out
   of the way; either ribbon can be moved mid-trace without disturbing the
   tool, and a moved ribbon stays where it was put.
+- **Estimates report both k forms** too: the intact-plate and tilt-corrected
+  k are given with and without the Sampson entrance term, in Results and in
+  the export (`…_without_entrance_um2` columns).
 - **Export** gains lp, l, the band percentages and shares, the intact-plate
   and tilt estimates (and their basis) on the Summary sheet and per plate.
 - Results labels: *Sieve-tube specific conductivity (k)*, *Sieve Plate

@@ -155,20 +155,25 @@ def compute_plate_reconstruction(plate: PlateMeasurement,
         return None if x is None or (isinstance(x, float) and math.isnan(x)) else float(x)
 
     included = [p for p in plate_pores if not p.excluded]
-    common = dict(element_length_um=cp.sieve_element_length_um,
-                  plate_thickness_um=cp.plate_thickness_um,
-                  entrance_correction=PRIMARY_ENTRANCE_CORRECTION)
-    if len(getattr(plate, "intact_polygon", []) or []) >= 3:
-        # The reviewer drew where the plate is; use it, estimate only the pores.
-        res = reconstruct_ops.reconstruct_from_intact(
-            plate.polygon, plate.intact_polygon, tube_polygon, included,
-            image_shape, um_per_px, **common)
-        source = "drawn"
-    else:
-        res = reconstruct_ops.reconstruct_plate(
+
+    def _run(entrance: bool):
+        common = dict(element_length_um=cp.sieve_element_length_um,
+                      plate_thickness_um=cp.plate_thickness_um,
+                      entrance_correction=entrance)
+        if len(getattr(plate, "intact_polygon", []) or []) >= 3:
+            # The reviewer drew where the plate is; use it, estimate only the pores.
+            return reconstruct_ops.reconstruct_from_intact(
+                plate.polygon, plate.intact_polygon, tube_polygon, included,
+                image_shape, um_per_px, **common), "drawn"
+        return reconstruct_ops.reconstruct_plate(
             plate.polygon, tube_polygon, included, image_shape, um_per_px,
-            force_partial=bool(getattr(plate, "partial", False)), **common)
-        source = "estimated"
+            force_partial=bool(getattr(plate, "partial", False)), **common), "estimated"
+
+    # The geometry is the same either way; the conductance terms, and so k,
+    # differ with the entrance term. Both forms are reported, as for the
+    # measured k.
+    res, source = _run(PRIMARY_ENTRANCE_CORRECTION)
+    plain, _ = _run(not PRIMARY_ENTRANCE_CORRECTION)
     return PlateReconstructionRecord(
         ok=res.ok,
         source=source,
@@ -177,9 +182,12 @@ def compute_plate_reconstruction(plate: PlateMeasurement,
         inset_um=_num(res.inset_um),
         gap_uniformity=_num(res.gap_uniformity),
         conductivity_k_um2=_num(res.k_reconstructed_um2),
+        conductivity_k_plain_um2=_num(plain.k_reconstructed_um2),
         estimated_missing_pores=_num(res.estimated_missing_pores),
         observed_weight=_num(getattr(res, "observed_weight", None)),
         estimated_missing_weight=_num(getattr(res, "estimated_missing_weight", None)),
+        observed_weight_plain=_num(getattr(plain, "observed_weight", None)),
+        estimated_missing_weight_plain=_num(getattr(plain, "estimated_missing_weight", None)),
         reconstructed_polygon=[(float(x), float(y)) for x, y in res.reconstructed_polygon],
         notes=list(res.warnings),
     )
@@ -217,34 +225,45 @@ def compute_plate_tilt(plate: PlateMeasurement,
     # single multiplier on the plate and on each pore alike.
     f = est.area_factor
     rc = getattr(plate, "reconstruction", None)
+    areas_now = [p.area_um2 for p in included]
+    areas_corr = [p.area_um2 * f for p in included]
+
+    def _on_reconstruction(entrance: bool, obs_w, miss_w):
+        # The visible pores are un-foreshortened exactly; the missing
+        # conductance, an aggregate, is scaled by the same ratio the visible
+        # pores' conductance changes by.
+        obs_now = sum(conductivity_ops.pore_conductance_weights(
+            areas_now, cp.plate_thickness_um, entrance_correction=entrance))
+        obs_corr = sum(conductivity_ops.pore_conductance_weights(
+            areas_corr, cp.plate_thickness_um, entrance_correction=entrance))
+        ratio = (obs_corr / obs_now) if obs_now > 0 else f
+        return conductivity_ops.conductivity_from_plate_term(
+            obs_corr + miss_w * ratio, rc.reconstructed_area_um2 * f, cp.sieve_element_length_um)
+
     if (rc is not None and rc.ok and rc.reconstructed_area_um2
             and rc.observed_weight is not None and rc.estimated_missing_weight is not None):
         # The intact-plate estimate is on and accepted: correct that, not the
         # cut plate. Tilted plates are the ones most often truncated, so a tilt
         # correction of the visible part alone would still be a fraction of
-        # the plate. The visible pores are un-foreshortened exactly; the missing
-        # conductance, an aggregate, is scaled by the same ratio the visible
-        # pores' conductance changes by.
-        obs_now = sum(conductivity_ops.pore_conductance_weights(
-            [p.area_um2 for p in included], cp.plate_thickness_um,
-            entrance_correction=PRIMARY_ENTRANCE_CORRECTION))
-        obs_corr = sum(conductivity_ops.pore_conductance_weights(
-            [p.area_um2 * f for p in included], cp.plate_thickness_um,
-            entrance_correction=PRIMARY_ENTRANCE_CORRECTION))
-        ratio = (obs_corr / obs_now) if obs_now > 0 else f
-        area = rc.reconstructed_area_um2 * f
+        # the plate.
         rec.basis = "reconstructed"
-        rec.corrected_plate_area_um2 = area
-        rec.conductivity_k_um2 = conductivity_ops.conductivity_from_plate_term(
-            obs_corr + rc.estimated_missing_weight * ratio, area, cp.sieve_element_length_um)
+        rec.corrected_plate_area_um2 = rc.reconstructed_area_um2 * f
+        rec.conductivity_k_um2 = _on_reconstruction(
+            PRIMARY_ENTRANCE_CORRECTION, rc.observed_weight, rc.estimated_missing_weight)
+        if rc.estimated_missing_weight_plain is not None:
+            rec.conductivity_k_plain_um2 = _on_reconstruction(
+                not PRIMARY_ENTRANCE_CORRECTION, rc.observed_weight_plain,
+                rc.estimated_missing_weight_plain)
         rec.notes.append("Applied to the estimated intact plate (reconstruction on and accepted).")
         return rec
     rec.basis = "measured"
     rec.corrected_plate_area_um2 = plate.area_um2 * f
     rec.conductivity_k_um2 = conductivity_ops.sieve_tube_specific_conductivity(
-        [p.area_um2 * f for p in included], plate.area_um2 * f,
-        cp.sieve_element_length_um, cp.plate_thickness_um,
+        areas_corr, plate.area_um2 * f, cp.sieve_element_length_um, cp.plate_thickness_um,
         entrance_correction=PRIMARY_ENTRANCE_CORRECTION)
+    rec.conductivity_k_plain_um2 = conductivity_ops.sieve_tube_specific_conductivity(
+        areas_corr, plate.area_um2 * f, cp.sieve_element_length_um, cp.plate_thickness_um,
+        entrance_correction=not PRIMARY_ENTRANCE_CORRECTION)
     return rec
 
 

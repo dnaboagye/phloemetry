@@ -708,30 +708,35 @@ class ResultsPanel(QWidget):
                 if getattr(pl, "reconstruction", None) is not None]
         if recs:
             good = [r for r in recs if r.ok and r.conductivity_k_um2 is not None]
+            goodp = [r for r in good if getattr(r, "conductivity_k_plain_um2", None) is not None]
             rows.append(cls._section("Estimated intact plate"))
-            if good:
-                rows.append(cls._row("Estimated intact k",
-                                     f"{sum(r.conductivity_k_um2 for r in good):.3f} µm²", accent=True))
-                rows.append(cls._row("Estimated plate area",
-                                     f"{sum(r.reconstructed_area_um2 for r in good):.2f} µm²", accent=True))
-            else:
-                rows.append(cls._row("Estimated intact k", "n/a", accent=True))
-                rows.append(cls._row("Estimated plate area", "n/a", accent=True))
+            rows.append(cls._row("Estimated Plate Area",
+                                 f"{sum(r.reconstructed_area_um2 for r in good):.2f} µm²" if good else "n/a",
+                                 accent=True))
+            rows.append(cls._row("Estimated intact k with Sampson Entrance",
+                                 f"{sum(r.conductivity_k_um2 for r in good):.3f} µm²" if good else "n/a",
+                                 accent=True))
+            rows.append(cls._row("Estimated intact k without Sampson Entrance",
+                                 f"{sum(r.conductivity_k_plain_um2 for r in goodp):.3f} µm²" if goodp else "n/a",
+                                 accent=True))
 
         tilts = [pl.tilt for pl in plates if getattr(pl, "tilt", None) is not None]
         if tilts:
             good = [t for t in tilts if t.ok and t.conductivity_k_um2 is not None]
+            goodp = [t for t in good if getattr(t, "conductivity_k_plain_um2", None) is not None]
             rows.append(cls._section("Tilt correction"))
-            if good:
-                rows.append(cls._row("Tilt corrected k",
-                                     f"{sum(t.conductivity_k_um2 for t in good):.3f} µm²", accent=True))
-                rows.append(cls._row("Plate angle",
-                                     f"{sum(t.theta_deg for t in good) / len(good):.0f}°", accent=True))
-                rows.append(cls._row("Tilt corrected plate area",
-                                     f"{sum(t.corrected_plate_area_um2 for t in good):.2f} µm²", accent=True))
-            else:
-                for lab in ("Tilt corrected k", "Plate angle", "Tilt corrected plate area"):
-                    rows.append(cls._row(lab, "n/a", accent=True))
+            rows.append(cls._row("Tilt Angle",
+                                 f"{sum(t.theta_deg for t in good) / len(good):.0f}°" if good else "n/a",
+                                 accent=True))
+            rows.append(cls._row("Tilt corrected plate area",
+                                 f"{sum(t.corrected_plate_area_um2 for t in good):.2f} µm²" if good else "n/a",
+                                 accent=True))
+            rows.append(cls._row("Tilt corrected k with Sampson Entrance",
+                                 f"{sum(t.conductivity_k_um2 for t in good):.3f} µm²" if good else "n/a",
+                                 accent=True))
+            rows.append(cls._row("Tilt corrected k without Sampson Entrance",
+                                 f"{sum(t.conductivity_k_plain_um2 for t in goodp):.3f} µm²" if goodp else "n/a",
+                                 accent=True))
         return "".join(rows)
 
     def set_result(self, result: ImageAnalysisResult | None):

@@ -77,29 +77,33 @@ def _estimates(result) -> dict:
     Blank when the feature was off; ``n/a`` when it ran and was declined, so a
     blank never hides a refusal.
     """
+    def _sum(items, attr, digits=4):
+        vals = [getattr(x, attr, None) for x in items]
+        vals = [v for v in vals if v is not None]
+        return round(sum(vals), digits) if vals else "n/a"
+
     recs = [pl.reconstruction for pl in result.plates
             if getattr(pl, "reconstruction", None) is not None]
     good = [r for r in recs if r.ok and r.conductivity_k_um2 is not None]
-    out = {"Estimated Intact k (µm²)": "", "Estimated Plate Area (µm²)": ""}
+    out = {"Estimated Plate Area (µm²)": "", "Estimated Intact k (µm²)": "",
+           "Estimated Intact k without entrance term (µm²)": ""}
     if recs:
-        out["Estimated Intact k (µm²)"] = (
-            round(sum(r.conductivity_k_um2 for r in good), 4) if good else "n/a")
-        out["Estimated Plate Area (µm²)"] = (
-            round(sum(r.reconstructed_area_um2 for r in good), 4) if good else "n/a")
+        out["Estimated Plate Area (µm²)"] = _sum(good, "reconstructed_area_um2")
+        out["Estimated Intact k (µm²)"] = _sum(good, "conductivity_k_um2")
+        out["Estimated Intact k without entrance term (µm²)"] = _sum(good, "conductivity_k_plain_um2")
     tilts = [pl.tilt for pl in result.plates if getattr(pl, "tilt", None) is not None]
     goodt = [t for t in tilts if t.ok and t.conductivity_k_um2 is not None]
-    out.update({"Tilt Corrected k (µm²)": "", "Plate Angle (°)": "",
-                "Tilt Corrected Plate Area (µm²)": "", "Tilt Correction Basis": ""})
+    out.update({"Plate Angle (°)": "", "Tilt Corrected Plate Area (µm²)": "",
+                "Tilt Corrected k (µm²)": "", "Tilt Corrected k without entrance term (µm²)": "",
+                "Tilt Correction Basis": ""})
     if tilts:
-        if goodt:
-            out["Tilt Corrected k (µm²)"] = round(sum(t.conductivity_k_um2 for t in goodt), 4)
-            out["Plate Angle (°)"] = round(sum(t.theta_deg for t in goodt) / len(goodt), 1)
-            out["Tilt Corrected Plate Area (µm²)"] = round(
-                sum(t.corrected_plate_area_um2 for t in goodt), 4)
-            out["Tilt Correction Basis"] = ", ".join(sorted({getattr(t, "basis", "measured") for t in goodt}))
-        else:
-            for k in ("Tilt Corrected k (µm²)", "Plate Angle (°)", "Tilt Corrected Plate Area (µm²)"):
-                out[k] = "n/a"
+        out["Plate Angle (°)"] = (round(sum(t.theta_deg for t in goodt) / len(goodt), 1)
+                                  if goodt else "n/a")
+        out["Tilt Corrected Plate Area (µm²)"] = _sum(goodt, "corrected_plate_area_um2")
+        out["Tilt Corrected k (µm²)"] = _sum(goodt, "conductivity_k_um2")
+        out["Tilt Corrected k without entrance term (µm²)"] = _sum(goodt, "conductivity_k_plain_um2")
+        out["Tilt Correction Basis"] = (
+            ", ".join(sorted({getattr(t, "basis", "measured") for t in goodt})) if goodt else "")
     return out
 
 
@@ -143,6 +147,8 @@ def plates_dataframe(result: ImageAnalysisResult) -> pd.DataFrame:
             "visible_fraction": None if rc is None else rc.visible_fraction,
             "reconstructed_plate_area_um2": None if rc is None else rc.reconstructed_area_um2,
             "conductivity_k_reconstructed_um2": None if rc is None else rc.conductivity_k_um2,
+            "conductivity_k_reconstructed_without_entrance_um2":
+                None if rc is None else getattr(rc, "conductivity_k_plain_um2", None),
             "estimated_missing_pores": None if rc is None else rc.estimated_missing_pores,
             "reconstruction_observed_plate_term": None if rc is None else getattr(rc, "observed_weight", None),
             "reconstruction_missing_plate_term": None if rc is None else getattr(rc, "estimated_missing_weight", None),
@@ -155,6 +161,8 @@ def plates_dataframe(result: ImageAnalysisResult) -> pd.DataFrame:
             "tilt_cos_theta": None if tl is None else tl.cos_theta,
             "tilt_corrected_plate_area_um2": None if tl is None else tl.corrected_plate_area_um2,
             "conductivity_k_tilt_corrected_um2": None if tl is None else tl.conductivity_k_um2,
+            "conductivity_k_tilt_corrected_without_entrance_um2":
+                None if tl is None else getattr(tl, "conductivity_k_plain_um2", None),
             # "reconstructed" when the correction was applied to the intact-plate
             # estimate rather than the measured (possibly cut) plate.
             "tilt_basis": None if tl is None else getattr(tl, "basis", "measured"),
@@ -242,9 +250,10 @@ _IMG_COLS = ["ImageID", "Tube Area (µm²)", "Plate Area (µm²)", "Number of Po
              "Conductivity k (µm²)", "Conductivity k without entrance term (µm²)",
              "Sieve Plate Thickness lp (µm)", "Sieve Element Length l (µm)",
              "Top Band Share of k", "Middle Band Share of k", "Bottom Band Share of k",
-             "Estimated Intact k (µm²)", "Estimated Plate Area (µm²)",
-             "Tilt Corrected k (µm²)", "Plate Angle (°)", "Tilt Corrected Plate Area (µm²)",
-             "Tilt Correction Basis"]
+             "Estimated Plate Area (µm²)", "Estimated Intact k (µm²)",
+             "Estimated Intact k without entrance term (µm²)",
+             "Plate Angle (°)", "Tilt Corrected Plate Area (µm²)", "Tilt Corrected k (µm²)",
+             "Tilt Corrected k without entrance term (µm²)", "Tilt Correction Basis"]
 _PORE_COLS = ["Pore Label", "Pore Area (µm²)"]
 
 
