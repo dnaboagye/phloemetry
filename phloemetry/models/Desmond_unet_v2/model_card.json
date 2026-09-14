@@ -1,6 +1,6 @@
 {
   "name": "Desmond_unet_v2",
-  "app_version": "0.3.6",
+  "app_version": "0.3.0",
   "created_utc": "2026-09-13T00:00:00+00:00",
   "arch": "unet",
   "base_channels": 32,

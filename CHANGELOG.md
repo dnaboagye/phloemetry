@@ -1,6 +1,9 @@
 # Changelog
 
-## 0.3.6
+## 0.3.0
+
+First release of the 0.3 line. The 0.3.1–0.3.5 entries below were internal
+builds that were never released; everything in them ships here.
 
 ### Changed
 - **Desmond_unet_v2 is the bundle to use.** It is v1's pore network with the

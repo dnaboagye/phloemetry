@@ -763,7 +763,7 @@ class ResultsPanel(QWidget):
             # computed (it needs l and lp from the user).
             self._k_rows(result),
             self._section("Pores"),
-            self._row("Pores", f"{s.count} ({s.excluded_count} excluded)"),
+            self._row("Number of Pores", f"{s.count} ({s.excluded_count} excluded)"),
             self._row("Min pore area", f"{s.min_area_um2:.3f} µm²"),
             self._row("Max pore area", f"{s.max_area_um2:.3f} µm²"),
             self._row("Median pore area", f"{s.median_area_um2:.3f} µm²"),

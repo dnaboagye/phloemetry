@@ -7,7 +7,7 @@ they predict:
 | Model | Output channels | What is learned | What stays classical | Shipped? |
 |-------|-----------------|-----------------|----------------------|----------|
 | **Desmond_unet_v1** | 1 — `pore` | pore foreground only | sieve tube **and** plate geometry (classical pore-clustering) | **bundled** |
-| **Desmond_unet_v2** (0.3.6) | 1 — `pore` (v1's weights) + companion | pores from v1; plate and tube channels from **v2.1** run alongside, used to anchor the tube | the plate is the convex hull of the pores clipped to the tube (§7.6 / §7.7 of ALGORITHMS.md) | **bundled**, the default choice |
+| **Desmond_unet_v2** (0.3.0) | 1 — `pore` (v1's weights) + companion | pores from v1; plate and tube channels from **v2.1** run alongside, used to anchor the tube | the plate is the convex hull of the pores clipped to the tube (§7.6 / §7.7 of ALGORITHMS.md) | **bundled**, the default choice |
 | **Desmond_unet_v2.1** | 3 — `pore, plate, tube` | trained on 71 reviewed images from four projects, scale-normalised to 0.0358 µm/px | — | bundled but **hidden** from the menu: it serves v2 (`"listed": false` in its card) |
 | *Desmond_unet_v2 (2026-07, experimental)* | 3 — `pore, plate, tube` | first multi-region model | classical only as fallback | `models_experimental/` |
 
@@ -136,7 +136,7 @@ proposed `intact_polygon` / `plate_intact` channel.
 
 ## Desmond_unet_v2 = v1's pores + v2.1's regions (model profiles)
 
-Since 0.3.6 what a model does with its channels is declared in its
+Since 0.3.0 what a model does with its channels is declared in its
 `model_card.json` under `"profile"`, read by `strategy.model_profile`:
 
 | key | values | meaning |

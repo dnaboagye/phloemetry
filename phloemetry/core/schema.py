@@ -200,7 +200,7 @@ class ConductivityParams(_Tolerant):
         default=0.0, ge=0.0, description="l — sieve element length (µm), from longitudinal views.")
     plate_thickness_um: float = Field(
         default=0.0, ge=0.0, description="lp — sieve plate thickness (µm), from longitudinal views.")
-    # Sampson pore entrance/exit resistance. Since 0.3.6 this is no longer a
+    # Sampson pore entrance/exit resistance. Since 0.3.0 this is no longer a
     # choice: k is always reported both with the term (Knoblauch et al. 2016
     # eq. A3; the primary figure, and the one every derived estimate uses) and
     # without it (Mullendore et al. 2010 eq. 2 as printed). The field is kept

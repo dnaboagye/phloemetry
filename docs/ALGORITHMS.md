@@ -156,7 +156,7 @@ image totals: `porosity = Σ pore area / Σ plate area`.
 ## 7. Sieve tube–specific conductivity (k)
 
 Optional, and **off unless the user supplies two inputs** that a face-on
-micrograph cannot provide. Since 0.3.6 every k is reported **twice**: with the
+micrograph cannot provide. Since 0.3.0 every k is reported **twice**: with the
 Sampson pore-entrance term (§7.1; the primary figure, which every estimate in
 §7.2–7.4 is built on) and without it (equation 2 exactly as printed). Nothing
 selects between them; the Results panel and the export carry both. Implemented in `core/conductivity.py` after
