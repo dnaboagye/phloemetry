@@ -220,6 +220,12 @@ class ConductivityParams(_Tolerant):
     correct_tilt: bool = Field(
         default=False,
         description="Detect an angled plate and undo the foreshortening of its areas.")
+    # Common-direction pore elongation of a flat plate (axis ratio), which the
+    # tilt fit cannot tell from foreshortening and so divides out. 0.79 is the
+    # median of five reviewer-flat morning-glory plates; other species may differ.
+    intrinsic_pore_ratio: float = Field(
+        default=0.79, gt=0.0, le=1.0,
+        description="Pore axis ratio a flat plate of this material already shows; 1.0 disables the zeroing.")
 
     def is_usable(self) -> bool:
         return bool(self.enabled and self.sieve_element_length_um > 0

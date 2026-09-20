@@ -449,6 +449,21 @@ class ParamsPanel(QWidget):
         self.k_show_tilt.toggled.connect(self.tilt_view_changed)
         kv.addWidget(self.k_show_tilt)
 
+        # The pore axis ratio a flat plate of this material already shows. The
+        # tilt fit cannot tell intrinsic elongation from foreshortening, so it
+        # is divided out; 0.79 is from five reviewer-flat morning-glory plates.
+        tform = QFormLayout()
+        tform.setContentsMargins(24, 0, 0, 0)
+        tform.setHorizontalSpacing(8)
+        self.k_flat_ratio = QDoubleSpinBox()
+        self.k_flat_ratio.setRange(0.30, 1.00)
+        self.k_flat_ratio.setDecimals(2)
+        self.k_flat_ratio.setSingleStep(0.01)
+        self.k_flat_ratio.setValue(0.79)
+        self.k_flat_ratio.setFixedWidth(104)
+        tform.addRow("Flat-plate pore axis ratio", self.k_flat_ratio)
+        kv.addLayout(tform)
+
         # Turning a computation on or off re-gates its view toggle.
         for cb in (self.k_reconstruct, self.k_tilt):
             cb.toggled.connect(
@@ -462,7 +477,8 @@ class ParamsPanel(QWidget):
         self._k_debounce.timeout.connect(self.conductivity_changed)
         for cb in (self.k_enabled, self.k_reconstruct, self.k_tilt):
             cb.toggled.connect(lambda _v: self._k_debounce.start())
-        for sb in (self.k_length, self.k_thickness, self.k_band_top, self.k_band_mid):
+        for sb in (self.k_length, self.k_thickness, self.k_band_top, self.k_band_mid,
+                   self.k_flat_ratio):
             sb.valueChanged.connect(lambda _v: self._k_debounce.start())
 
         lay.addWidget(self.sec_k)
@@ -485,6 +501,7 @@ class ParamsPanel(QWidget):
         # A view toggle is only meaningful while the thing it draws is computed.
         self.k_show_reconstruction.setEnabled(on and self.k_reconstruct.isChecked())
         self.k_show_tilt.setEnabled(on and self.k_tilt.isChecked())
+        self.k_flat_ratio.setEnabled(on and self.k_tilt.isChecked())
         # Turning something off must also drop its overlay, or a stale drawing
         # would sit on the canvas with nothing behind it.
         for cb, live in ((self.k_show_contrib, on),
@@ -505,7 +522,8 @@ class ParamsPanel(QWidget):
         if cp is None:
             return
         widgets = (self.k_enabled, self.k_length, self.k_thickness,
-                   self.k_band_top, self.k_band_mid, self.k_reconstruct, self.k_tilt)
+                   self.k_band_top, self.k_band_mid, self.k_reconstruct, self.k_tilt,
+                   self.k_flat_ratio)
         blocked = [(w, w.blockSignals(True)) for w in widgets]
         try:
             self.k_enabled.setChecked(bool(cp.enabled))
@@ -517,6 +535,7 @@ class ParamsPanel(QWidget):
             self.k_band_mid.setValue(getattr(cp, "contribution_mid_pct", 60.0))
             self.k_reconstruct.setChecked(bool(getattr(cp, "reconstruct_partial", False)))
             self.k_tilt.setChecked(bool(getattr(cp, "correct_tilt", False)))
+            self.k_flat_ratio.setValue(float(getattr(cp, "intrinsic_pore_ratio", 0.79)))
         finally:
             for w, prev in blocked:
                 w.blockSignals(prev)
@@ -617,6 +636,7 @@ class ParamsPanel(QWidget):
         p.conductivity.contribution_mid_pct = self.k_band_mid.value()
         p.conductivity.reconstruct_partial = self.k_reconstruct.isChecked()
         p.conductivity.correct_tilt = self.k_tilt.isChecked()
+        p.conductivity.intrinsic_pore_ratio = self.k_flat_ratio.value()
         return p
 
 

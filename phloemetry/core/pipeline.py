@@ -208,7 +208,8 @@ def compute_plate_tilt(plate: PlateMeasurement,
 
     included = [p for p in plate_pores if not p.excluded]
     est = tilt_ops.estimate_tilt(
-        plate.polygon, included, plate_thickness_um=cp.plate_thickness_um)
+        plate.polygon, included, plate_thickness_um=cp.plate_thickness_um,
+        intrinsic_compression=getattr(cp, "intrinsic_pore_ratio", tilt_ops.INTRINSIC_PORE_COMPRESSION))
 
     rec = PlateTiltRecord(
         ok=est.ok, cos_theta=est.cos_theta, theta_deg=est.theta_deg,

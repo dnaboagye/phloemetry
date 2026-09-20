@@ -100,7 +100,7 @@ def test_recovers_a_known_compression(true_c, true_deg):
 def test_end_to_end_tilt_is_detected_and_corrected():
     plate, pores = _plate()
     tp, tpores = _tilt_everything(plate, pores, 0.70, math.radians(50))
-    est = estimate_tilt(tp, tpores, plate_thickness_um=0.0)
+    est = estimate_tilt(tp, tpores, plate_thickness_um=0.0, intrinsic_compression=1.0)
     assert est.ok
     assert est.cos_theta == pytest.approx(0.70, abs=0.08)
     assert est.area_factor == pytest.approx(1 / 0.70, abs=0.2)
@@ -108,7 +108,7 @@ def test_end_to_end_tilt_is_detected_and_corrected():
 
 def test_area_factor_is_one_when_no_tilt_is_accepted():
     plate, pores = _plate()
-    est = estimate_tilt(plate, pores)
+    est = estimate_tilt(plate, pores, intrinsic_compression=1.0)
     assert not est.ok
     assert est.area_factor == 1.0
 
@@ -118,7 +118,7 @@ def test_area_factor_is_one_when_no_tilt_is_accepted():
 # --------------------------------------------------------------------------- #
 def test_untilted_plate_reports_no_tilt():
     plate, pores = _plate()
-    est = estimate_tilt(plate, pores)
+    est = estimate_tilt(plate, pores, intrinsic_compression=1.0)
     assert not est.ok
     assert any("random" in n for n in est.notes)
 
@@ -133,7 +133,7 @@ def test_intrinsically_aligned_pores_are_flagged_not_silently_accepted():
     estimator would report intrinsic alignment as an angle with no caveat.
     """
     plate, pores = _plate(aligned=True)
-    est = estimate_tilt(plate, pores)
+    est = estimate_tilt(plate, pores, intrinsic_compression=1.0)
     assert est.ok                        # reported, with a caveat
     assert any("WARNING" in n for n in est.notes)
     assert any("intrinsically aligned" in n for n in est.notes)
@@ -145,7 +145,7 @@ def test_outline_pointing_the_wrong_way_raises_a_warning():
     # Squash the outline across the pore alignment, so the two directions clash.
     # (Squashing *along* it would agree, and correctly raise nothing.)
     plate = _compress(plate, 0.6, math.radians(40))
-    est = estimate_tilt(plate, pores)
+    est = estimate_tilt(plate, pores, intrinsic_compression=1.0)
     assert est.angle_disagreement_deg > 45
     assert any("WARNING" in n for n in est.notes)
 
@@ -153,7 +153,7 @@ def test_outline_pointing_the_wrong_way_raises_a_warning():
 def test_an_outline_that_agrees_raises_nothing():
     plate, pores = _plate(aligned=True)
     plate = _compress(plate, 0.6, math.radians(130))
-    est = estimate_tilt(plate, pores)
+    est = estimate_tilt(plate, pores, intrinsic_compression=1.0)
     assert est.ok
     assert not any("WARNING" in n for n in est.notes)
 
@@ -162,14 +162,14 @@ def test_a_round_outline_says_so_rather_than_pretending_to_corroborate():
     """A near-circular outline has no defensible major axis to compare against."""
     plate, pores = _plate()
     tp, tpores = _tilt_everything(plate, pores, 0.95, math.radians(20))
-    est = estimate_tilt(tp, tpores)
+    est = estimate_tilt(tp, tpores, intrinsic_compression=1.0)
     if est.ok:
         assert any("nearly round" in n or "rests on the pores" in n for n in est.notes)
 
 
 def test_too_few_pores_refuses():
     plate, pores = _plate(n=MIN_PORES - 5)
-    est = estimate_tilt(plate, pores)
+    est = estimate_tilt(plate, pores, intrinsic_compression=1.0)
     assert not est.ok
     assert any("pores" in n for n in est.notes)
 
@@ -177,7 +177,7 @@ def test_too_few_pores_refuses():
 def test_elongated_pores_alone_do_not_imply_tilt():
     """Pores are intrinsically elongated; that must not be read as an angle."""
     plate, pores = _plate(elong=0.45)
-    est = estimate_tilt(plate, pores)
+    est = estimate_tilt(plate, pores, intrinsic_compression=1.0)
     assert not est.ok
 
 
@@ -189,7 +189,7 @@ def test_thick_plate_flags_a_lower_bound_but_still_corrects():
     tp, tpores = _tilt_everything(plate, pores, 0.60, math.radians(53))
     for p in tpores:
         p.area_um2 = 1.0                      # ~1.13 um diameter
-    est = estimate_tilt(tp, tpores, plate_thickness_um=1.0)
+    est = estimate_tilt(tp, tpores, plate_thickness_um=1.0, intrinsic_compression=1.0)
     assert est.ok                             # correction is still applied
     assert est.severe_bore_occlusion
     assert est.bore_offset_ratio > 0.25
@@ -202,6 +202,23 @@ def test_thin_plate_does_not_trip_the_occlusion_warning():
     tp, tpores = _tilt_everything(plate, pores, 0.60, math.radians(53))
     for p in tpores:
         p.area_um2 = 1.0
-    est = estimate_tilt(tp, tpores, plate_thickness_um=0.1)
+    est = estimate_tilt(tp, tpores, plate_thickness_um=0.1, intrinsic_compression=1.0)
     assert est.ok
     assert not est.severe_bore_occlusion
+
+
+def test_flat_plate_intrinsic_elongation_is_not_read_as_tilt():
+    """Pores of a flat plate that are all elongated the same way (axis ratio
+    0.79, as on the reviewer-flat morning-glory references) read as flat once
+    the estimator is zeroed on that ratio, while a further 45-degree tilt of the
+    same plate is still recovered."""
+    plate, pores = _plate()
+    # Intrinsic elongation: compress every pore, but not the outline.
+    intrinsic = [_pore(p.id, _compress(p.polygon, 0.79, math.radians(20))) for p in pores]
+    flat = estimate_tilt(plate, intrinsic)                      # default zeroing (0.79)
+    assert (not flat.ok) or flat.theta_deg < 15.0
+    naive = estimate_tilt(plate, intrinsic, intrinsic_compression=1.0)
+    assert naive.ok and naive.theta_deg > 30.0                  # what 0.3.0 reported
+    tp, tpores = _tilt_everything(plate, intrinsic, math.cos(math.radians(45)), math.radians(20))
+    tilted = estimate_tilt(tp, tpores)
+    assert tilted.ok and abs(tilted.theta_deg - 45.0) < 10.0

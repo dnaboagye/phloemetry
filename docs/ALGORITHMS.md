@@ -418,6 +418,19 @@ since conductance goes as the square of pore area, k is biased down. The
 correction is `a_true = a_projected / cos θ` applied to the plate and each pore.
 Estimating θ from one face-on image is the whole problem.
 
+**Zeroing on a flat plate (0.3.1).** The affine fit below removes *any* uniform
+compression, including one the pores were born with. Five morning-glory plates
+the reviewer judged face-on (SP24 P1S1 4m 1024, 1027, 2005, 2006, 2002) fitted
+0.89, 0.79, 0.79, 0.73 and 0.80 with strong common directions, i.e. 28–43° of
+"tilt" on flat plates, and a survey of 6,241 micrographs then called 84 % of
+plates tilted. The fitted compression is therefore divided by the flat-plate
+value (`intrinsic_pore_ratio`, default 0.79 = the median of those five; a
+conductivity setting because it is a property of the material) before the angle
+is read: `cos θ = c_fit / c_flat`, clipped to 1. On the five references this
+gives 0–5° on four (treated as square) and 23° on 2006; on six plates that are
+visibly oblique it gives 22–46° instead of 43–57°. Set the ratio to 1.0 to recover the uncalibrated
+estimate.
+
 **Why the textbook estimator fails.** The standard approach says pores are circles
 in the plate plane, so their projected axis ratio *is* `cos θ`. Measured on eight
 reviewed plates, the median pore axis ratio was **0.49 to 0.69 on every plate**,

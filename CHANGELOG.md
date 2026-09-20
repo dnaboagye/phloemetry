@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.1
+
+### Fixed
+- **Tilt estimator zeroed on flat plates.** The affine fit removed *any*
+  uniform pore compression, including the elongation morning-glory pores have
+  when the plate is face-on: on five reviewer-flat plates (SP24 P1S1 4m 1024,
+  1027, 2005, 2006, 2002) it read 28–43° of tilt, and the survey of 6,241
+  micrographs called 84 % of plates tilted. The fitted compression is now
+  divided by the flat-plate value (0.79, the median of those five) before the
+  angle is read, so only compression beyond a flat plate counts as tilt. The
+  value is a conductivity setting (*Flat-plate pore axis ratio*; 1.0 restores
+  the old behaviour) since it is a property of the material.
+
 ## 0.3.0
 
 First release of the 0.3 line. The 0.3.1–0.3.5 entries below were internal

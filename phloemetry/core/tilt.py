@@ -16,6 +16,16 @@ The correction is trivial once the angle is known::
 applied to the plate and to every pore. Estimating the angle from a single
 face-on image is the whole problem.
 
+Zeroing on a flat plate
+-----------------------
+The affine fit below removes *any* uniform compression, including one the pores
+were born with. On five morning-glory plates a reviewer judged face-on the fit
+still found 0.73 to 0.89 (median 0.79) with a strong common direction, i.e.
+every flat plate would read as 28 to 43 degrees of tilt. So the fitted
+compression is divided by the flat-plate value before the angle is read
+(:data:`INTRINSIC_PORE_COMPRESSION`, per-species via the conductivity settings):
+only compression beyond what a flat plate shows is tilt.
+
 Why the obvious estimator does not work
 ---------------------------------------
 The textbook approach is: if pores are circular in the plate plane, projection
@@ -122,6 +132,15 @@ OUTLINE_ROUND_LIMIT = 0.90
 MAX_BORE_OFFSET_RATIO = 0.25
 # Below this much compression the plate is square enough to leave alone.
 MIN_CORRECTABLE_COS = 0.995
+# Intrinsic, *common-direction* pore elongation of a flat plate. The affine fit
+# above removes any uniform compression, including one the pores were born with:
+# on five morning-glory plates the reviewer judged face-on (SP24 P1S1 4m 1024,
+# 1027, 2005, 2006, 2002) the fitted compression was 0.89, 0.79, 0.79, 0.73 and
+# 0.80 (median 0.79) with strong orientation signals (4 to 8x the uniform
+# expectation), so every flat plate read as 28 to 43 degrees of tilt. Only the
+# compression *beyond* this level is tilt: cos(theta) = c_fit / c_intrinsic.
+# Species-specific; ConductivityParams.intrinsic_pore_ratio overrides it.
+INTRINSIC_PORE_COMPRESSION = 0.79
 
 
 @dataclass
@@ -260,11 +279,17 @@ def estimate_tilt(
     max_angle_disagreement_deg: float = MAX_ANGLE_DISAGREEMENT_DEG,
     max_bore_offset_ratio: float = MAX_BORE_OFFSET_RATIO,
     min_r_over_null: float = MIN_R_OVER_NULL,
+    intrinsic_compression: float = INTRINSIC_PORE_COMPRESSION,
 ) -> TiltEstimate:
     """Estimate the plate's tilt from pore shapes, checked against its outline.
 
     Returns an estimate with ``ok=False`` whenever the tilt cannot be trusted,
     which includes the common case of a plate that simply is not tilted.
+
+    ``intrinsic_compression`` is the common-direction elongation the pores of a
+    *flat* plate already show (see :data:`INTRINSIC_PORE_COMPRESSION`); the fit
+    cannot tell it from tilt, so it is divided out before the angle is read.
+    Pass 1.0 to treat every fitted compression as tilt.
     """
     notes: list[str] = []
     shapes = pore_shapes(pores)
@@ -287,7 +312,11 @@ def estimate_tilt(
                 "foreshortening to measure. The plate is square to the viewer, or too "
                 "close to it to tell."])
 
-    c_pore, phi_pore, residual = fit_compression(shapes)
+    c_fit, phi_pore, residual = fit_compression(shapes)
+    # Zero the estimator on a flat plate of this material: whatever common
+    # elongation its pores carry is not foreshortening.
+    c_intr = max(1e-6, min(1.0, float(intrinsic_compression or 1.0)))
+    c_pore = min(1.0, c_fit / c_intr)
     out = outline_compression(plate_polygon)
     if out is None:
         return TiltEstimate(ok=False, n_pores=n, orientation_signal=signal, notes=[
@@ -300,7 +329,7 @@ def estimate_tilt(
         ok=False, cos_theta=c_pore,
         theta_deg=math.degrees(math.acos(max(-1.0, min(1.0, c_pore)))),
         axis_deg=math.degrees(phi_pore) % 180.0,
-        pore_ratio=c_pore, outline_ratio=c_out,
+        pore_ratio=c_fit, outline_ratio=c_out,
         angle_disagreement_deg=delta, orientation_signal=signal, n_pores=n,
         notes=notes)
 
@@ -324,6 +353,11 @@ def estimate_tilt(
             "intrinsically aligned rather than foreshortened and this angle may be "
             "spurious. Compare the drawn axes against the image.")
 
+    if c_intr < 1.0:
+        notes.append(
+            f"Fitted pore compression {c_fit:.2f}; a flat plate of this material "
+            f"already shows {c_intr:.2f} (intrinsic pore elongation), so the tilt is "
+            f"read from the ratio, cos(theta) = {c_pore:.2f}.")
     if c_pore > MIN_CORRECTABLE_COS:
         notes.append("The plate is square to the viewer; no correction needed.")
         return est

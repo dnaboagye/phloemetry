@@ -14,6 +14,7 @@ instances — so the two paths stay swappable.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Callable, Protocol
 
@@ -75,8 +76,21 @@ class OnnxPredictor:
         self.model_path = str(model_path)
         if not Path(self.model_path).exists():
             raise FileNotFoundError(f"Model file not found: {self.model_path}")
+        # Batch scripts that run several analyses side by side can cap the
+        # threads per session (PHLOEMETRY_ORT_THREADS); by default ONNX Runtime
+        # takes every core, and three such processes on eight cores ran each
+        # image three times slower than one alone. Unset means the default.
+        opts = ort.SessionOptions()
+        threads = os.environ.get("PHLOEMETRY_ORT_THREADS")
+        if threads and threads.isdigit() and int(threads) > 0:
+            opts.intra_op_num_threads = int(threads)
+            opts.inter_op_num_threads = 1
+            # Batch mode also gives back memory between images instead of
+            # keeping an ever-growing arena: on an 8 GB machine that arena
+            # was what pushed the run into swap.
+            opts.enable_cpu_mem_arena = False
         self._sess = ort.InferenceSession(
-            self.model_path, providers=providers or ["CPUExecutionProvider"])
+            self.model_path, opts, providers=providers or ["CPUExecutionProvider"])
         self._input = self._sess.get_inputs()[0].name
         # Output channel count from the model's declared shape (static in export).
         out_shape = self._sess.get_outputs()[0].shape
