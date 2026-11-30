@@ -1,7 +1,7 @@
 # How Phloemetry works
 
 A code-level guide for developers who need to change the analysis, add a detector
-or model, or debug a result. It describes Phloemetry 0.3.1 (commit `339bd17`). The
+or model, or debug a result. It describes Phloemetry 0.3.3. The
 scientific justification for each step, with the validation numbers, is in
 [ALGORITHMS.md](ALGORITHMS.md); the model zoo and training data are in
 [ML.md](ML.md); the on-disk formats are in [DATA_SCHEMA.md](DATA_SCHEMA.md).
@@ -10,7 +10,7 @@ scientific justification for each step, with the validation numbers, is in
 UI thread); read this file instead.
 
 Runtime used for the figures below: Python 3.12.2, NumPy 2.5, SciPy, scikit-image
-0.26, OpenCV 5.0, ONNX Runtime 1.27, PySide6 6.11. The test suite has 199 tests.
+0.26, OpenCV 5.0, ONNX Runtime 1.27, PySide6 6.11. The test suite has 226 tests.
 
 ## 1. Repository map
 
@@ -32,6 +32,7 @@ phloemetry/
     tilt.py          plate inclination from pore anisotropy
     regions.py       re-detection inside a user-drawn tube or plate
     tubes.py         a result taken apart by tube; add, find and remove one tube
+    updates.py       asks GitHub for the latest release; no download, no install
     overlay.py       OpenCV overlay renderer (exports and figures)
     export.py        JSON sidecars, CSV, Excel, PDF, HTML, batch tables
     project.py       project folder, SQLite index, sources, review state

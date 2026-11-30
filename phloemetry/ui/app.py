@@ -34,6 +34,8 @@ def main(argv: list[str] | None = None) -> int:
         app.setWindowIcon(QIcon(str(logo_path())))
     win = MainWindow()
     win.show()
+    # Once a day, and only if the user has not switched it off (Help menu).
+    win.schedule_update_check()
     return app.exec()
 
 

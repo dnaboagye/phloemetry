@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.3
 
 ### Added
 - **Desmond_unet_v3: the sieve tube from a whole-frame region model.** v3 is
@@ -52,6 +52,18 @@
   only when an exported image holds several tubes, so single-tube exports keep
   their layout. `core/tubes.py` holds the per-tube bookkeeping.
 
+- **Check for updates.** Help > "Check for updates…" asks GitHub for the latest
+  published release and compares it with the running version. If a newer one
+  exists, a dialog names it, shows the release notes and offers Download (the
+  installer for this computer opens in the web browser: the arm64 or x86_64
+  disk image on a Mac, the zip on Windows), What's new, Skip this version or
+  Later. The same check runs by itself at most once a day at start-up, says
+  nothing unless there is a newer release, and can be switched off with Help >
+  "Check for updates automatically". Phloemetry does not download or install
+  anything itself. The request carries nothing about the user or their images.
+  `core/updates.py`; `certifi` is now a GUI dependency and is bundled, so HTTPS
+  works inside the packaged app.
+
 ### Changed
 - **v3 tube outlines are smooth.** The region model's tube mask is no longer
   passed on as drawn. Parts thinner than 3 µm (spurs through a gap in the wall)
@@ -80,6 +92,10 @@
   unchanged.
 
 ### Known limits
+- **The update check needs public releases.** The app asks GitHub without
+  signing in, and the repository is private at the time of writing, so the
+  check finds no release until the releases are readable by anyone (see
+  `docs/PACKAGING.md`, "Update check").
 - With one tube per image, a frame with two plate-bearing tubes can still give
   the neighbour (`SP24SP P1S1 2m_2004`: the labelled tube is reported as tube 2,
   IoU 0.76, only with every-tube detection on).

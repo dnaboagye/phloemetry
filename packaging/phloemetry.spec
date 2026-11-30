@@ -28,6 +28,10 @@ hiddenimports = (
     + collect_submodules("scipy")
     + collect_submodules("onnxruntime")
     + ["PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets"]
+    # The update check talks HTTPS to GitHub; a frozen Python on macOS has no
+    # system certificate file, so certifi's bundle travels with the app
+    # (PyInstaller's certifi hook collects cacert.pem once it is imported).
+    + ["certifi"]
 )
 
 # Bundle the built-in model + logo, preserving the "phloemetry/" prefix so

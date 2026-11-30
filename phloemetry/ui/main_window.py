@@ -16,8 +16,8 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QActionGroup, QCursor
+from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QActionGroup, QCursor, QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
     QDockWidget,
@@ -63,6 +63,7 @@ from ..core import (
 from ..core import measure as measure_ops
 from ..core import stats as stats_ops
 from ..core import tubes as tube_ops
+from ..core import updates as update_ops
 from ..core.imageio import SUPPORTED_SUFFIXES, LoadedImage, probe_calibration
 from ..core.project import resolve_source_images
 from ..core.pipeline import (
@@ -167,8 +168,14 @@ class _SidePanelHost(QWidget):
 
 
 class MainWindow(QMainWindow):
+    # Result of an update check, delivered from its thread: (UpdateCheck, manual).
+    update_checked = Signal(object, bool)
+
     def __init__(self):
         super().__init__()
+        self._update_check_running = False
+        self._update_fetch = update_ops.fetch_latest     # replaced in tests
+        self.update_checked.connect(self._on_update_checked)
         self.setWindowTitle("Phloemetry — SEM sieve tube / plate morphometry")
         self.resize(1400, 900)
 
@@ -650,6 +657,23 @@ class MainWindow(QMainWindow):
         self._projects_menu.aboutToShow.connect(self._build_projects_menu)
         self._build_projects_menu()
 
+        helpmenu = m.addMenu("&Help")
+        about = helpmenu.addAction(f"Phloemetry {update_ops.__version__}")
+        about.setEnabled(False)
+        about.setMenuRole(QAction.NoRole)        # keep it here, not in the macOS app menu
+        helpmenu.addSeparator()
+        self.act_check_updates = self._act("Check for updates…", helpmenu,
+                                           lambda: self.check_for_updates(manual=True))
+        self.act_check_updates.setMenuRole(QAction.NoRole)
+        self.act_auto_updates = QAction("Check for updates automatically", self, checkable=True)
+        self.act_auto_updates.setMenuRole(QAction.NoRole)
+        self.act_auto_updates.setChecked(update_ops.auto_check_enabled())
+        self.act_auto_updates.setToolTip(
+            "Once a day at start-up, ask GitHub whether a newer Phloemetry has been "
+            "released. Nothing about you or your images is sent.")
+        self.act_auto_updates.toggled.connect(update_ops.set_auto_check_enabled)
+        helpmenu.addAction(self.act_auto_updates)
+
         # Left vertical tool rail (Photoshop-style). All tools live here.
         rail = self._tool_rail = QToolBar("Tools", self)
         rail.setObjectName("ToolRail")
@@ -868,6 +892,127 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"Image missing: {Path(paths[j]).name}")
             return
         self._load_path(paths[j])
+
+    # ------------------------------------------------------------------ #
+    # Updates (core/updates.py does the asking; nothing is installed here)
+    # ------------------------------------------------------------------ #
+    def schedule_update_check(self, delay_ms: int = 4000):
+        """Run the once-a-day automatic check shortly after start-up.
+
+        Called by the application entry point, not by ``__init__``, so a window
+        built in a test or a script never goes to the network by itself.
+        """
+        if update_ops.auto_check_due():
+            QTimer.singleShot(delay_ms, lambda: self.check_for_updates(manual=False))
+
+    def check_for_updates(self, manual: bool = True):
+        """Ask GitHub for the latest release without blocking the window.
+
+        An automatic check stays silent unless there is something new; a check
+        the user asked for always reports what it found.
+        """
+        if self._update_check_running:
+            return
+        self._update_check_running = True
+        if manual:
+            self.statusBar().showMessage("Checking GitHub for a newer version…")
+        fetch = self._update_fetch
+
+        def run():
+            result = update_ops.check(fetch=fetch)
+            try:
+                self.update_checked.emit(result, manual)
+            except RuntimeError:            # the window closed while we were asking
+                pass
+
+        import threading
+        # A daemon thread: quitting the app never waits for a slow network.
+        threading.Thread(target=run, name="phloemetry-update-check", daemon=True).start()
+
+    def _on_update_checked(self, result, manual: bool):
+        self._update_check_running = False
+        if result.status != "error":
+            update_ops.record_checked()
+        if result.available:
+            if not manual and update_ops.is_skipped(result.release):
+                return
+            self.statusBar().showMessage(result.message)
+            self._offer_update(result)
+        elif manual:
+            self.statusBar().showMessage(result.message)
+            if result.status == "error":
+                self._tell("Could not check for updates",
+                           f"{result.message}\n\nReleases are listed at {update_ops.RELEASES_PAGE}",
+                           warning=True)
+            else:
+                self._tell("No update available", result.message)
+
+    def _offer_update(self, result):
+        """Say what is new and act on the answer: download, read, skip or leave."""
+        rel, asset = result.release, result.installer
+        choice = self._ask_update(result)
+        if choice == "download":
+            self._open_url(asset.url if asset is not None else rel.url)
+            if asset is None:
+                msg = ("The release page is open in your browser; this release has no "
+                       "installer for this computer.")
+            elif asset.name.lower().endswith(".dmg"):
+                msg = (f"Your browser is downloading {asset.name}. Quit Phloemetry, open "
+                       "the disk image and drag Phloemetry onto Applications to replace it.")
+            else:
+                msg = (f"Your browser is downloading {asset.name}. Quit Phloemetry, unzip "
+                       "it and use the new folder in place of the old one.")
+            self.statusBar().showMessage(msg)
+            self._tell(f"Downloading Phloemetry {rel.label}", msg +
+                       "\n\nProjects and annotations are kept in their own folders and "
+                       "are not touched by replacing the app.")
+        elif choice == "notes":
+            self._open_url(rel.url)
+        elif choice == "skip":
+            update_ops.skip_version(rel)
+            self.statusBar().showMessage(
+                f"Phloemetry {rel.label} will not be announced again. "
+                "Help > Check for updates still shows it.")
+
+    def _ask_update(self, result) -> str:
+        """The update dialog. Returns "download", "notes", "skip" or "later"."""
+        rel, asset = result.release, result.installer
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Information)
+        box.setWindowTitle("Update available")
+        box.setTextFormat(Qt.PlainText)             # release notes are text, never markup
+        box.setText(f"Phloemetry {rel.label} is available. You have {result.current}.")
+        info = []
+        if rel.published:
+            info.append(f"Released {rel.published[:10]}.")
+        if asset is not None:
+            mb = f" ({asset.size / 1e6:.0f} MB)" if asset.size else ""
+            info.append(f"Installer for this computer: {asset.name}{mb}.")
+        else:
+            info.append("This release has no installer for this computer; "
+                        "the release page lists what there is.")
+        info.append("Phloemetry does not install anything itself: the download opens in "
+                    "your web browser.")
+        box.setInformativeText("\n".join(info))
+        if rel.notes:
+            box.setDetailedText(rel.notes[:6000])
+        download = box.addButton("Download" if asset is not None else "Open release page",
+                                 QMessageBox.AcceptRole)
+        notes = box.addButton("What's new", QMessageBox.HelpRole)
+        skip = box.addButton("Skip this version", QMessageBox.DestructiveRole)
+        box.addButton("Later", QMessageBox.RejectRole)
+        box.setDefaultButton(download)
+        box.exec()
+        clicked = box.clickedButton()
+        return {download: "download", notes: "notes", skip: "skip"}.get(clicked, "later")
+
+    def _tell(self, title: str, text: str, *, warning: bool = False):
+        (QMessageBox.warning if warning else QMessageBox.information)(self, title, text)
+
+    def _open_url(self, url: str):
+        """Hand an address to the web browser (GitHub release pages and files only)."""
+        if str(url).startswith("https://github.com/"):
+            QDesktopServices.openUrl(QUrl(url))
 
     def _act(self, text, target, slot, shortcut=None):
         act = QAction(text, self)

@@ -67,6 +67,51 @@ macOS artifact on macOS (ideally in CI with a matrix).
 - **Long paths / OpenMP**: scikit-image/scipy bundle OpenMP DLLs; the spec keeps
   them. Test on a clean VM without Python installed.
 
+## Update check
+
+`phloemetry/core/updates.py` asks
+`https://api.github.com/repos/<REPO>/releases/latest` for the newest published
+release, compares its tag (`vX.Y.Z`) with `phloemetry/version.py`, and picks the
+release file for the computer it runs on by name: `Phloemetry-arm64.dmg` or
+`Phloemetry-x86_64.dmg` on macOS, `Phloemetry-windows-x64.zip` on Windows. These
+are the names `.github/workflows/build.yml` uploads on a tag push, so a release
+made by the workflow needs nothing extra. Drafts and pre-releases are not
+returned by that endpoint and are never offered.
+
+The GUI runs the check on a daemon thread from Help > "Check for updates…", and
+once a day at start-up (`MainWindow.schedule_update_check`, called from
+`ui/app.py`). Preferences `update_check_enabled`, `update_last_checked` and
+`update_skipped_version` live in `~/.phloemetry/prefs.json`.
+
+The app does not replace itself. Download hands the file's address to the web
+browser, the user opens the disk image or zip, and the operating system checks
+the download as it would any other. Replacing a signed, notarised `.app` from
+inside the running app is where self-updaters break (permissions on
+`/Applications`, quarantine, a half-copied bundle), and it would need its own
+signature check on the download; a framework such as Sparkle is the way to do
+that if it is ever wanted.
+
+Requirements:
+
+- **The releases must be public.** The request is anonymous. For a private
+  repository GitHub answers 404, the same as for a repository with no release,
+  and the app reports that no public release exists. Either make the
+  repository public, or keep the source private and publish the installers in
+  a separate public repository that holds only releases, then set `REPO` in
+  `core/updates.py` to it and have the workflow upload there
+  (`gh release upload --repo <owner>/<releases-repo>`, with a token that can
+  write to it stored as an Actions secret). Never ship a token in the app.
+- **`version.py` must match the tag.** A build whose version is not lower than
+  the latest release is treated as up to date.
+- **`certifi` must be in the bundle.** A frozen Python on macOS has no system
+  certificate file. The spec lists `certifi` as a hidden import and PyInstaller
+  collects its `cacert.pem`. Certificate checking is never switched off.
+- Only addresses under `https://github.com/<REPO>/` taken from the reply are
+  opened; anything else in a reply is ignored.
+
+Only one request leaves the computer per check. GitHub sees the IP address and
+the user agent `Phloemetry/<version>`.
+
 ## Reproducible builds
 
 - Pin versions via `requirements-dev.txt` in the build venv.
