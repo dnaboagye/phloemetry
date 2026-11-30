@@ -93,9 +93,9 @@
 
 ### Known limits
 - **The update check needs public releases.** The app asks GitHub without
-  signing in, and the repository is private at the time of writing, so the
-  check finds no release until the releases are readable by anyone (see
-  `docs/PACKAGING.md`, "Update check").
+  signing in, so it only sees releases of a repository anyone can read (see
+  `docs/PACKAGING.md`, "Update check"). It offers a release only once that
+  release is published with its installers attached.
 - With one tube per image, a frame with two plate-bearing tubes can still give
   the neighbour (`SP24SP P1S1 2m_2004`: the labelled tube is reported as tube 2,
   IoU 0.76, only with every-tube detection on).
