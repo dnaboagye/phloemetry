@@ -110,7 +110,7 @@ the user agent `Phloemetry/<version>`.
 ## Reproducible builds
 
 - Pin versions via `requirements-dev.txt` in the build venv.
-- CI matrix: `{windows-latest, macos-13 (Intel), macos-14 (Apple Silicon)}`.
+- CI matrix: `{windows-latest, macos-15-intel (Intel), macos-15 (Apple Silicon)}`.
 - Artifacts: `Phloemetry-<version>-<os>-<arch>.{dmg,exe}`.
 
 ## Entry point

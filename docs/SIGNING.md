@@ -67,7 +67,7 @@ If notarisation is rejected, `xcrun notarytool log <submission-id>
 Mach-O file missed in step 2 is the usual cause.
 
 The Intel disk image has to be built and signed on an Intel Mac (or the
-`macos-13` runner); the steps are the same.
+`macos-15-intel` runner); the steps are the same.
 
 To have the build workflow sign instead of a local Mac, the certificate is
 exported as a `.p12`, stored base64-encoded as an Actions secret with its
