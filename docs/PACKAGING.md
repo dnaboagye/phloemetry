@@ -45,14 +45,9 @@ macOS artifact on macOS (ideally in CI with a matrix).
   specific, so a per-arch matrix is the reliable path). The `.dmg` name encodes
   the arch.
 - **Gatekeeper**: unsigned apps are blocked by default. Sign with a "Developer ID
-  Application" certificate, then notarize:
-  ```bash
-  codesign --deep --force --options runtime \
-    --sign "Developer ID Application: <NAME> (<TEAMID>)" dist/Phloemetry.app
-  xcrun notarytool submit Phloemetry.dmg --apple-id <id> --team-id <TEAMID> \
-    --password <app-specific-pw> --wait
-  xcrun stapler staple Phloemetry.dmg
-  ```
+  Application" certificate, then notarize. The working recipe (inside-out
+  signing without `--deep`, notarising the app and then the disk image) is in
+  `docs/SIGNING.md`, with the Windows steps.
 - **Hardened runtime** (`--options runtime`) is required for notarization.
 - **Permissions**: the app only reads/writes user-chosen files; no special
   entitlements needed beyond the defaults.
