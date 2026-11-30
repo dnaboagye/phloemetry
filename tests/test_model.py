@@ -167,8 +167,12 @@ def test_bundled_model_card_declares_its_training_scale():
     cards = glob.glob("phloemetry/models/*/model_card.json")
     assert cards
     for c in cards:
-        v = json.load(open(c)).get("train_um_per_px")
-        assert v and 0.01 < v < 0.1
+        card = json.load(open(c))
+        v = card.get("train_um_per_px")
+        # Pore networks run near the native pixel size; a whole-frame region
+        # model (output_channels without "pore") runs several times coarser.
+        coarse = "pore" not in card.get("output_channels", ["pore"])
+        assert v and (0.08 < v < 0.3 if coarse else 0.01 < v < 0.1)
 
 
 # --------------------------------------------------------------------------- #
@@ -239,8 +243,9 @@ def test_model_profiles_v2_borrows_v21_regions_and_v1_is_classical():
     from phloemetry.core.schema import AnalysisParams, DetectionStrategyName
     from phloemetry.paths import bundled_models, bundled_model_path
     listed = [m["name"] for m in bundled_models()]
-    assert listed == ["Desmond_unet_v1", "Desmond_unet_v2"]
-    assert "Desmond_unet_v2.1" in [m["name"] for m in bundled_models(include_hidden=True)]
+    assert listed == ["Desmond_unet_v1", "Desmond_unet_v2", "Desmond_unet_v3"]
+    hidden = [m["name"] for m in bundled_models(include_hidden=True)]
+    assert "Desmond_unet_v2.1" in hidden and "Desmond_unet_v3.1" in hidden
     v1, v2 = bundled_model_path("Desmond_unet_v1"), bundled_model_path("Desmond_unet_v2")
     assert region_model_for(v2).endswith("Desmond_unet_v2.1/model.onnx")
     assert region_model_for(v1) is None
@@ -334,3 +339,176 @@ def test_pore_probability_runs_at_training_scale_and_returns_full_resolution():
     coarse = Calibration(um_per_px_x=0.04, um_per_px_y=0.04, source=CalibrationSource.MANUAL_ENTRY)
     strat.pore_probability(np.zeros((400, 600), np.uint8), coarse)
     assert seen[-1] == (400, 600)                            # not upscaled
+
+
+# --------------------------------------------------------------------------- #
+# Whole-frame region model (plate + tube) and the "learned" tube profile
+# --------------------------------------------------------------------------- #
+def _two_tube_scene():
+    """Two sieve tubes side by side; the pores are in the right-hand one."""
+    import numpy as np
+    shape = (240, 400)
+    yy, xx = np.mgrid[0:shape[0], 0:shape[1]]
+    left = (xx - 100) ** 2 + (yy - 120) ** 2 <= 70 ** 2
+    right = (xx - 290) ** 2 + (yy - 120) ** 2 <= 80 ** 2
+    pores = np.zeros(shape, np.float32)
+    for cx, cy in ((260, 100), (320, 100), (260, 150), (320, 150), (290, 125)):
+        pores[(xx - cx) ** 2 + (yy - cy) ** 2 <= 8 ** 2] = 1.0
+    plate = (xx - 290) ** 2 + (yy - 125) ** 2 <= 50 ** 2
+    return shape, left, right, pores, plate
+
+
+def _two_tube_gray():
+    """A grey frame for the scene above: thin bright walls around both tubes,
+    so the wall threshold has two classes and the pore field is not cut away."""
+    import cv2
+    import numpy as np
+    gray = np.full((240, 400), 90, np.uint8)
+    cv2.circle(gray, (100, 120), 72, 220, 3)
+    cv2.circle(gray, (290, 120), 82, 220, 3)
+    return gray
+
+
+def test_select_region_component_keeps_the_part_that_holds_the_anchor():
+    import numpy as np
+    from phloemetry.core import segmentation
+    from phloemetry.core.schema import Calibration, CalibrationSource
+    shape, left, right, pores, _ = _two_tube_scene()
+    cal = Calibration(um_per_px_x=0.1, um_per_px_y=0.1, source=CalibrationSource.MANUAL_ENTRY)
+    both = left | right
+    picked = segmentation.select_region_component(both, pores > 0, cal)
+    assert (picked & right).sum() > 0.95 * right.sum() and not (picked & left).any()
+    # With nothing to anchor on, the largest part is taken.
+    assert (segmentation.select_region_component(both, None, cal) & right).any()
+    assert segmentation.select_region_component(np.zeros(shape, bool), None, cal) is None
+    # A mask that misses the anchor is refused when a share is required.
+    assert segmentation.select_region_component(left, pores > 0, cal,
+                                                min_anchor_share=0.5) is None
+    assert segmentation.select_region_component(left, pores > 0, cal) is not None
+
+
+def test_learned_tube_profile_falls_back_to_the_pore_field_when_the_mask_misses_it():
+    """If the region model marks only another cell, that cell is not taken as
+    the tube: the tube is built from the pore field instead."""
+    import numpy as np
+    from phloemetry.core.schema import AnalysisParams, Calibration, CalibrationSource
+    from phloemetry.core.strategy import ModelStrategy
+    shape, left, right, pores, plate = _two_tube_scene()
+
+    class Pores:
+        n_channels = 1
+        def predict(self, g): return pores
+
+    class WrongCell:
+        n_channels = 2
+        def predict_all(self, g):
+            return np.stack([np.zeros(shape, np.float32), left.astype(np.float32)])
+
+    cal = Calibration(um_per_px_x=0.1, um_per_px_y=0.1, source=CalibrationSource.MANUAL_ENTRY)
+    strat = ModelStrategy(predictor=Pores(), region_predictor=WrongCell(),
+                          region_channels=("plate", "tube"),
+                          profile={"regions": "x", "plate": "pore_hull", "tube": "learned"})
+    det = strat.detect(_two_tube_gray(), cal, AnalysisParams()).plates[0]
+    assert not (det.tube_mask & left).any()
+    assert (det.tube_mask & (pores > 0)).sum() == (pores > 0).sum()
+    assert det.pore_labels.max() == 5
+
+
+def test_region_channels_are_looked_up_by_name():
+    from phloemetry.core.strategy import ModelStrategy
+    assert ModelStrategy(region_channels=("plate", "tube")).region_channel_indices(2) == (0, 1)
+    assert ModelStrategy(region_channels=("tube", "plate")).region_channel_indices(2) == (1, 0)
+    # No names: the older three-channel layout [pore, plate, tube].
+    assert ModelStrategy().region_channel_indices(3) == (1, 2)
+    assert ModelStrategy(region_channels=("pore", "plate")).region_channel_indices(2) is None
+
+
+def test_learned_tube_profile_takes_the_tube_holding_the_pores_not_a_hull_of_both():
+    """A whole-frame region model marks both tubes in view. The 'learned' tube
+    profile keeps the one with the pore field; the older rule would hull them."""
+    import numpy as np
+    from phloemetry.core.schema import AnalysisParams, Calibration, CalibrationSource
+    from phloemetry.core.strategy import ModelStrategy
+    shape, left, right, pores, plate = _two_tube_scene()
+
+    class Pores:
+        n_channels = 1
+        def predict(self, g): return pores
+
+    class Regions:                                  # [plate, tube], as its card says
+        n_channels = 2
+        def predict_all(self, g):
+            return np.stack([plate.astype(np.float32), (left | right).astype(np.float32)])
+
+    cal = Calibration(um_per_px_x=0.1, um_per_px_y=0.1, source=CalibrationSource.MANUAL_ENTRY)
+    gray = _two_tube_gray()
+    strat = ModelStrategy(predictor=Pores(), region_predictor=Regions(),
+                          region_channels=("plate", "tube"),
+                          profile={"regions": "x", "plate": "pore_hull", "tube": "learned"})
+    det = strat.detect(gray, cal, AnalysisParams()).plates[0]
+    assert not (det.tube_mask & left).any()
+    assert (det.tube_mask & right).sum() > 0.95 * right.sum()
+    assert not (det.plate_mask & ~det.tube_mask).any()
+    assert det.pore_labels.max() == 5
+
+
+def test_context_unet_and_region_trainer_export_a_two_channel_model(tmp_path):
+    """The whole-frame trainer writes an ONNX model the app can load, with the
+    channel names, pixel size and a test score in its card."""
+    pytest.importorskip("torch")
+    import cv2
+    import json
+    import numpy as np
+    from phloemetry.ml.train import REGION_CHANNELS, select_tube_component, train_region_model
+    ds = tmp_path / "ds"
+    for sub in ("images", "masks/plate", "masks/tube"):
+        (ds / sub).mkdir(parents=True)
+    rng = np.random.default_rng(0)
+    names = []
+    for i in range(6):
+        img = rng.integers(60, 90, (64, 80), dtype=np.uint8)
+        tube = np.zeros((64, 80), np.uint8); cv2.circle(tube, (30 + 3 * i, 32), 20, 255, -1)
+        plate = np.zeros((64, 80), np.uint8); cv2.circle(plate, (30 + 3 * i, 32), 12, 255, -1)
+        img[tube > 0] = 160
+        cv2.imwrite(str(ds / "images" / f"im{i}.png"), img)
+        cv2.imwrite(str(ds / "masks/plate" / f"im{i}.png"), plate)
+        cv2.imwrite(str(ds / "masks/tube" / f"im{i}.png"), tube)
+        names.append(f"im{i}.png")
+    (ds / "splits.json").write_text(json.dumps(
+        {"train": names[:4], "val": names[4:5], "test": names[5:]}))
+    (ds / "dataset_stats.json").write_text(json.dumps({"train_um_per_px": 0.12}))
+    card = train_region_model(ds, tmp_path / "m", epochs=2, canvas=64, base=4, batch_size=2)
+    assert card["output_channels"] == list(REGION_CHANNELS) == ["plate", "tube"]
+    assert card["train_um_per_px"] == 0.12 and card["listed"] is False
+    assert card["test"]["n"] == 1 and 0.0 <= card["test"]["tube_iou_mean"] <= 1.0
+    pred = OnnxPredictor(tmp_path / "m" / "model.onnx")
+    assert pred.n_channels == 2
+    out = pred.predict_all(np.full((50, 70), 100, np.uint8))        # padded to 16 inside
+    assert out.shape == (2, 50, 70)
+    # Component selection: the part holding the plate wins over a larger stray part.
+    tube = np.zeros((40, 80), bool); tube[5:35, 5:30] = True; tube[10:30, 50:60] = True
+    plate = np.zeros((40, 80), bool); plate[15:25, 52:58] = True
+    assert not select_tube_component(tube, plate)[:, :40].any()
+
+
+def test_v3_bundle_takes_its_tube_from_the_whole_frame_region_model():
+    """v3 is v1's pore network with v3.1 (plate + tube, whole frame) for the
+    regions and the 'learned' tube; v2 keeps the wall-cell-or-hull rule."""
+    import json
+    from phloemetry.core.schema import AnalysisParams, DetectionStrategyName
+    from phloemetry.core.strategy import get_strategy, model_profile, region_model_for
+    from phloemetry.paths import bundled_model_path, model_card
+    v2, v3 = bundled_model_path("Desmond_unet_v2"), bundled_model_path("Desmond_unet_v3")
+    assert model_profile(v3) == {"regions": "Desmond_unet_v3.1", "plate": "pore_hull",
+                                 "tube": "learned"}
+    assert model_profile(v2)["tube"] == "wall_or_hull"
+    region = region_model_for(v3)
+    assert region.endswith("Desmond_unet_v3.1/model.onnx")
+    card = model_card(region)
+    assert card["output_channels"] == ["plate", "tube"] and card["listed"] is False
+    assert card["n_test"] > 0 and card["test"]["tube_iou_median"] > 0.8
+    strat = get_strategy(AnalysisParams(strategy=DetectionStrategyName.MODEL, model_name=v3))
+    assert strat.uses_region_model() and strat.region_channel_indices(2) == (0, 1)
+    # Same pore weights as v1, so pore detection is unchanged by the bundle.
+    v1 = bundled_model_path("Desmond_unet_v1")
+    assert open(v1, "rb").read() == open(v3, "rb").read()

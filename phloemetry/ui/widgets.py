@@ -275,6 +275,18 @@ class ParamsPanel(QWidget):
             combo.setStyleSheet(qss)
             _fit_popup(combo)
         mv.addLayout(self._mode_form)
+        # One tube per image is the rule in this material, so that stays the
+        # default; a frame with two plates side by side needs this ticked.
+        self.all_tubes = QCheckBox("Detect every sieve tube in the frame")
+        self.all_tubes.setChecked(False)
+        self.all_tubes.setToolTip(
+            "Off: one sieve tube per image, the one whose plate is largest and "
+            "nearest the centre.\n"
+            "On (model mode): every sieve tube that shows a sieve plate and lies "
+            "wholly in the frame is outlined and measured separately. Works best "
+            "with Desmond_unet_v3. Right-click inside a tube to delete it, and "
+            "draw a tube with the Tube tool to add one.")
+        mv.addWidget(self.all_tubes)
         lay.addWidget(self.sec_mode)
         self.sec_mode.set_open(True)         # the mode is worth seeing at a glance
         self._on_strategy_changed()          # hide the Model row until it applies
@@ -597,6 +609,11 @@ class ParamsPanel(QWidget):
         """The model picker only exists as a choice in model mode."""
         is_model = self._current_strategy() == DetectionStrategyName.MODEL.value
         self._mode_form.setRowVisible(self._model_row, is_model)
+        # Several tubes per frame is a model-mode feature; classical detection
+        # stays one tube per image, so the box cannot promise what it won't do.
+        box = getattr(self, "all_tubes", None)
+        if box is not None:
+            box.setEnabled(is_model)
 
     def _on_model_changed(self, _idx: int):
         data = self.model_combo.currentData()
@@ -621,6 +638,8 @@ class ParamsPanel(QWidget):
         p = AnalysisParams()
         p.strategy = DetectionStrategyName(self._current_strategy())
         p.model_name = self._model_path
+        p.segmentation.single_tube = not (
+            self.all_tubes.isChecked() and p.strategy == DetectionStrategyName.MODEL)
         p.pores.min_area_um2 = self.min_area.value()
         p.pores.max_area_um2 = self.max_area.value()
         p.pores.min_depth = self.min_depth.value()
@@ -759,46 +778,76 @@ class ResultsPanel(QWidget):
                                  accent=True))
         return "".join(rows)
 
+    @classmethod
+    def _tube_rows(cls, view, *, title_suffix: str = "") -> list[str]:
+        """The tube, plate and conductivity rows for one sieve tube."""
+        s = view.image_stats
+        total_plate = sum(pl.area_um2 for pl in view.plates)
+        porosity = (s.total_pore_area_um2 / total_plate) if total_plate else 0.0
+        tube_area = view.tubes[0].area_um2 if view.tubes else 0.0
+        tube_perim = view.tubes[0].perimeter_um if view.tubes else 0.0
+        return [
+            cls._section("Sieve tube" + title_suffix),
+            cls._row("Cross-sectional area", f"{tube_area:.2f} µm²"),
+            cls._row("Perimeter", f"{tube_perim:.2f} µm"),
+            cls._section("Sieve plate" + title_suffix),
+            cls._row("Cross-sectional area", f"{total_plate:.2f} µm²"),
+            cls._row("Porosity (pore area / plate area)", f"{porosity:.3f}"),
+            # Conductivity belongs to one tube, so it is shown per tube and
+            # never added across tubes. Shown only when computed (it needs l
+            # and lp from the user).
+            cls._k_rows(view),
+        ]
+
+    @classmethod
+    def _pore_rows(cls, s, *, title: str = "Pores") -> list[str]:
+        return [
+            cls._section(title),
+            cls._row("Number of Pores", f"{s.count} ({s.excluded_count} excluded)"),
+            cls._row("Min pore area", f"{s.min_area_um2:.3f} µm²"),
+            cls._row("Max pore area", f"{s.max_area_um2:.3f} µm²"),
+            cls._row("Median pore area", f"{s.median_area_um2:.3f} µm²"),
+            cls._row("Mean pore area", f"{s.mean_area_um2:.3f} µm²"),
+            cls._row("SD of pore area", f"{s.sd_area_um2:.3f} µm²"),
+            cls._row("Total pore area", f"{s.total_pore_area_um2:.3f} µm²"),
+        ]
+
     def set_result(self, result: ImageAnalysisResult | None):
         if result is None:
             self.summary.setText("No analysis yet.")
             self.table.setRowCount(0)
             return
-        s = result.image_stats
-        total_plate = sum(pl.area_um2 for pl in result.plates)
-        porosity = (s.total_pore_area_um2 / total_plate) if total_plate else 0.0
-        tube_area = result.tubes[0].area_um2 if result.tubes else 0.0
-        tube_perim = result.tubes[0].perimeter_um if result.tubes else 0.0
-        plate_area = result.plates[0].area_um2 if result.plates else 0.0
+        from ..core.tubes import tube_views, view_tube_id
+        views = tube_views(result)
         # One label: value per row, sections as small muted headings, so a
         # heading, a label and a figure never read as one run of text.
-        rows = [
-            self._section("Sieve tube"),
-            self._row("Cross-sectional area", f"{tube_area:.2f} µm²"),
-            self._row("Perimeter", f"{tube_perim:.2f} µm"),
-            self._section("Sieve plate"),
-            self._row("Cross-sectional area", f"{plate_area:.2f} µm²"),
-            self._row("Porosity (pore area / plate area)", f"{porosity:.3f}"),
-            # Conductivity is per plate; summed over plates. Shown only when
-            # computed (it needs l and lp from the user).
-            self._k_rows(result),
-            self._section("Pores"),
-            self._row("Number of Pores", f"{s.count} ({s.excluded_count} excluded)"),
-            self._row("Min pore area", f"{s.min_area_um2:.3f} µm²"),
-            self._row("Max pore area", f"{s.max_area_um2:.3f} µm²"),
-            self._row("Median pore area", f"{s.median_area_um2:.3f} µm²"),
-            self._row("Mean pore area", f"{s.mean_area_um2:.3f} µm²"),
-            self._row("SD of pore area", f"{s.sd_area_um2:.3f} µm²"),
-            self._row("Total pore area", f"{s.total_pore_area_um2:.3f} µm²"),
-        ]
+        if len(views) == 1:
+            rows = self._tube_rows(result) + self._pore_rows(result.image_stats)
+        else:
+            # Several tubes: the same block once per tube, numbered as on the
+            # image, each with its own pores.
+            rows = [self._row("Sieve tubes in this image", str(len(views)))]
+            for v in views:
+                tid = view_tube_id(v)
+                tag = f" {tid}" if tid is not None else " (no tube outline)"
+                rows += self._tube_rows(v, title_suffix=tag)
+                rows += self._pore_rows(v.image_stats, title=f"Pores of tube{tag}")
         self.summary.setText(
             "<table width='100%' cellspacing='0' cellpadding='1'>" + "".join(rows) + "</table>")
+        plate_tube = {pl.id: pl.tube_id for pl in result.plates}
+        several = len(views) > 1
+        self.table.setColumnCount(5 if several else 4)
+        self.table.setHorizontalHeaderLabels(
+            ["Pore", "Area\n(µm²)", "Eq. diam.\n(µm)", "Excluded"] + (["Tube"] if several else []))
         self.table.setRowCount(len(result.pores))
         for row, p in enumerate(result.pores):
             self.table.setItem(row, 0, QTableWidgetItem(str(p.id)))
             self.table.setItem(row, 1, QTableWidgetItem(f"{p.area_um2:.3f}"))
             self.table.setItem(row, 2, QTableWidgetItem(f"{p.equivalent_diameter_um:.3f}"))
             self.table.setItem(row, 3, QTableWidgetItem("yes" if p.excluded else ""))
+            if several:
+                tid = plate_tube.get(p.plate_id)
+                self.table.setItem(row, 4, QTableWidgetItem("" if tid is None else str(tid)))
 
 
 class AnnotationQCPanel(QWidget):

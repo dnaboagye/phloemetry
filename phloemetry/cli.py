@@ -154,7 +154,21 @@ def cmd_dataset(args) -> int:
 
 def cmd_train(args) -> int:
     """Train the pore-segmentation model from a dataset (requires torch)."""
-    from .ml.train import CHANNELS_V2, train_model
+    from .ml.train import CHANNELS_V2, train_model, train_region_model
+    if args.whole_frame:
+        # The plate and tube network: whole frames at a coarse pixel size.
+        try:
+            card = train_region_model(args.dataset, args.output, epochs=args.epochs,
+                                      batch_size=args.batch_size, canvas=args.canvas,
+                                      base=args.base if args.base != 32 else 16)
+        except (RuntimeError, ValueError, FileNotFoundError) as e:
+            print(str(e), file=sys.stderr)
+            return 1
+        print(f"\nTrained region model: {Path(args.output) / 'model.onnx'}\n"
+              f"validation: {card.get('validation')}\ntest: {card.get('test')}\n"
+              "Name it in another model's card to use it: "
+              '"profile": {"regions": "<this folder>", "plate": "pore_hull", "tube": "learned"}')
+        return 0
     channels = CHANNELS_V2 if args.multi_region else ("pores_binary",)
     try:
         card = train_model(args.dataset, args.output, epochs=args.epochs,
@@ -213,6 +227,12 @@ def build_parser() -> argparse.ArgumentParser:
     tr.add_argument("--multi-region", action="store_true",
                     help="Learn tube + plate + pores (3-channel model, e.g. Desmond_unet_v2). "
                          "Default learns pores only (1-channel).")
+    tr.add_argument("--whole-frame", action="store_true",
+                    help="Train the plate + tube region network on whole frames (a dataset "
+                         "from scripts/build_v31_dataset.py). Uses --canvas, not --crop; "
+                         "--base defaults to 16.")
+    tr.add_argument("--canvas", type=int, default=384,
+                    help="Training canvas in pixels for --whole-frame (default 384).")
     tr.set_defaults(func=cmd_train)
 
     ds = sub.add_parser("dataset",

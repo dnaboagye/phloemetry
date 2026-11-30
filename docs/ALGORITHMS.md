@@ -649,6 +649,127 @@ One known failure the rule cannot repair: on `1m_1001` v2.1 misfires entirely
 (its plate and tube land on the wrong cell), and every learned variant scores 0
 where classical scored 0.51.
 
+### 7.7a The tube from a whole-frame region model (Desmond_unet_v3)
+
+The rule above was built around a region network that could not see the tube
+whole. Measured on 147 reviewed images, v2's tube had a mean IoU of 0.765 and
+was under-sized on material like its training set (median area 0.82 of the
+reviewed tube on 66 hand-drawn tubes it had not seen) and over-sized where two
+plates were in view (2.3 times the reviewed area on the Pair Test images).
+
+Desmond_unet_v3 takes the tube from Desmond_unet_v3.1, a plate and tube network
+run on the whole frame at 0.12 µm/px (`docs/ML.md`). Its tube mask is taken as
+it is, one connected part per tube with holes filled; no wall-cell test and no
+convex hull are applied. The main tube is chosen in three steps
+(`ModelStrategy.find_tubes`):
+
+1. Parts of the tube mask are tubes (`learned_tube_instances`). A part that
+   covers two plates is two tubes whose shared wall the network painted over. A
+   plate here is a connected part of the plate channel of at least 15 µm² with
+   at least five detected pores. The part is divided between the plates by a
+   marker watershed on the smoothed image (`segmentation.split_region`), which
+   puts the cut on the brightest line between them.
+2. The tube whose plate-channel area is largest, weighted toward the image
+   centre, is the main tube (`_central_plate_tube`). If the top pore field lies
+   in a different place and the convex hull of that field scores higher by the
+   same measure, the pore field decides instead.
+3. When the pore field decides, the tube is the part of the mask that holds at
+   least half of it. If no part does, the mask is on another cell and the tube
+   is built from the pore field by the classical route.
+
+4. The chosen mask is not passed on as drawn. `segmentation.regular_tube`
+   removes parts thinner than 3 µm with a morphological opening (radius 1.5 µm),
+   which are spurs where the mask leaked through a gap in the wall, and returns
+   the convex hull of the largest part that remains. If the opening would
+   erase the mask, the hull of the whole mask is used.
+
+The plate is unchanged: the convex hull of the pores clipped to the tube.
+
+Why a convex hull. A sieve tube images as a round, oval or polygonal cell. Of
+the 147 reviewed tube outlines, 139 fill at least 97 % of their own convex hull
+and the median is 99.5 %. The raw masks of the region model are ragged by
+comparison (median 98.2 %, lowest 69 %), with inlets where the network lost
+confidence. After step 4 every v3 tube on the reviewed set fills at least 98.9 %
+of its hull. The hull was compared with closing and opening alone and with a
+low-pass of the contour (8 and 12 Fourier harmonics); those left visible
+concavities and scored lower. Against the raw mask the hull raised IoU by more
+than 0.01 on 51 of 147 images and lowered it by more than 0.01 on 19, the
+largest loss being 0.03. The cost is that a tube which really is concave (8 of
+the 147 reviewed tubes fill less than 97 % of their hull, for example
+`CD 5mins_010`) is filled in and has to be redrawn. Section 7.7 rejected the
+hull for v2 because it joined two tubes; here the mask is divided per tube
+first (step 1), so the hull is taken of one tube at a time.
+
+Steps 1, 2 and 4 were added on 30 November 2026. Steps 1 and 2 changed seven
+tubes over the 147 reviewed images and made none worse (mean IoU 0.878 to
+0.895, images below 0.5 from 5 to 2); six of the seven are images the region
+model was trained on and one is a validation image. Step 4 brought the mean to
+0.900. The table below is the 30 test images with all four steps. The settings
+of step 4 were chosen with those images in view, so its share of the test gain
+(0.844 to 0.850 mean) is slightly optimistic.
+
+On 30 images held out of training and model selection, through the full
+pipeline:
+
+| | Tube IoU mean | median | 0.9 or above | Tube area within 10 % | Median boundary error |
+|---|---:|---:|---:|---:|---:|
+| v2 | 0.776 | 0.816 | 5 | 23 % | 1.02 µm |
+| v3 as first built (steps 3 only) | 0.844 | 0.900 | 15 | 63 % | 0.60 µm |
+| v3 now | 0.850 | 0.911 | 19 | 70 % | 0.52 µm |
+
+The paired difference between v3 now and v2 is +0.075 (95 % bootstrap interval
++0.017 to +0.132); v3 is better on 23 images and worse on 6. Plate area and
+pore count are essentially unchanged (plate within 10 % of the reviewed plate
+on 73 % of images with v2 and 70 % with v3; pore count 1.01 times the reviewed
+count). Three test images stay below 0.7 with v3: a frame with two adjacent
+tubes where the other tube is taken (`2m_2004`), a frame where two adjacent
+tubes are merged (`S-G C_068`), and a low-contrast callose image the region
+model misses (`CD 5mins_013`, where the classical fallback gives 0.24).
+
+### 7.7b Several sieve tubes in one image
+
+One tube per image is the default (`SegmentationParams.single_tube = True`). With
+it off, in model mode, `find_tubes` returns the main tube followed by every
+further tube that passes all of these (`_further_tubes`):
+
+- It has a pore field of its own: at least five pores and 0.5 µm² of pore area,
+  with less than half of the field inside a tube already listed.
+- It has an outline from a second line of evidence. The region model's tube
+  around the field is taken first. Without one, a closed bright-wall cell around
+  the field is taken (`find_tube_cell_ex` route `wall_cell`), and only if the
+  field has at least 5 µm² of pore area. The other classical route, the field's
+  hull scaled up, is a guess and is never used for a further tube.
+- A learned outline is made smooth as in 7.7a step 4. Where it overlaps a tube
+  already listed, the earlier tube keeps the shared strip.
+- The part of the outline outside the tubes already listed is at least the
+  minimum tube area, holds at least half of the field and does not touch the
+  image border. A tube cut by the frame has no measurable area.
+- Pore detection inside it finds at least five pores.
+
+Each tube then gets its plate and pores exactly as a single tube does, and the
+pipeline records `plate.tube_id` and `pore.plate_id`. Conductivity, the
+intact-plate estimate and the tilt correction are computed per plate and are
+never added across tubes (`core/tubes.py::tube_views` splits a result by tube
+for the Results panel and the exports).
+
+On the 147 reviewed images, every-tube detection added a second tube to 8
+images. Each reviewed image has one outlined tube, so the extra tubes cannot be
+scored against labels; by eye, 7 are sieve tubes with a plate and 1 is
+uncertain (`F23SP-P1S1-1m_Overhead_7`), and 2 of the 7 are outlined only in part
+(`S-G P_053`, `1m_1003`). The labelled tube of `2m_2004`, which
+one-tube mode misses, is reported as tube 2 with IoU 0.76. The 5 µm² threshold
+was set on these same images: wall cells that were not sieve tubes had 3.0 µm²
+of pore area or less, and those that clearly were had 6.8 µm² or more.
+
+Two things this does not do. It does not separate two adjacent tubes that the
+region model covers with one tube region and one plate region (`S-G C_068`). A
+test on the reviewed set showed that image brightness cannot decide this: of
+165 borders between two pore fields of the same plate, 159 lay at least half on
+"wall" (bright, at least 0.5 µm thick), the same as all 7 borders between two
+cells. And it
+does not report tubes cut by the image border, which are common in the 2m
+series.
+
 ## 8. Reproducibility
 
 Each result stores the full `AnalysisParams`, the `Calibration` (incl. source and

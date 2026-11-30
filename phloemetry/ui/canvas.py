@@ -111,6 +111,7 @@ class MicrographCanvas(QGraphicsView):
     pore_toggle_requested = Signal(int)
     pore_wand_requested = Signal(float, float)   # magic-wand add pore at (x, y)
     region_completed = Signal(list)          # [(x, y), ...] image-pixel polygon
+    context_requested = Signal(float, float)  # right-click at (x, y), image pixels
     status = Signal(str)
     resized = Signal()                       # so overlaid ribbons can reposition
 
@@ -218,6 +219,10 @@ class MicrographCanvas(QGraphicsView):
         if self.show_tubes:
             for t in self.result.tubes:
                 self._add_polygon(t.polygon, self._pen(_TUBE, 4))     # tube: thickest
+                if len(self.result.tubes) > 1 and len(t.polygon) >= 3:
+                    # Several tubes: number them as the Results panel does.
+                    top = min(t.polygon, key=lambda pt: pt[1])
+                    self._add_label(f"Tube {t.id}", (top[0], top[1] - 18), _TUBE)
         if self.show_plates:
             for p in self.result.plates:
                 self._add_polygon(p.polygon, self._pen(_PLATE, 2))
@@ -411,6 +416,14 @@ class MicrographCanvas(QGraphicsView):
         if self._pixmap_item is not None and not getattr(self, "_user_zoomed", False):
             self.fitInView(self._pixmap_item, Qt.KeepAspectRatio)
         self.resized.emit()
+
+    def contextMenuEvent(self, event):
+        """Right-click: let the main window offer what applies at that point."""
+        if self._pixmap_item is None or self._poly_points or self._mag_points:
+            return super().contextMenuEvent(event)
+        pos = self.mapToScene(event.pos())
+        self.context_requested.emit(pos.x(), pos.y())
+        event.accept()
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Escape:

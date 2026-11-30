@@ -62,6 +62,7 @@ from ..core import (
 )
 from ..core import measure as measure_ops
 from ..core import stats as stats_ops
+from ..core import tubes as tube_ops
 from ..core.imageio import SUPPORTED_SUFFIXES, LoadedImage, probe_calibration
 from ..core.project import resolve_source_images
 from ..core.pipeline import (
@@ -180,6 +181,9 @@ class MainWindow(QMainWindow):
         self._undo_stack: list = []
         self._redo_stack: list = []
         self._region_role: str | None = None   # set by Adjust Tube/Plate tools
+        # With several tubes in an image, the one the last edit or right-click
+        # touched. The ribbon's per-plate controls act on it.
+        self._active_tube_id: int | None = None
 
         # Central area is a stack: welcome screen → canvas → projects tiles.
         self.canvas = MicrographCanvas(self)
@@ -892,6 +896,7 @@ class MainWindow(QMainWindow):
         self.canvas.pore_toggle_requested.connect(self._toggle_pore)
         self.canvas.pore_wand_requested.connect(self._wand_add_pore)
         self.canvas.region_completed.connect(self._on_region_completed)
+        self.canvas.context_requested.connect(self._on_canvas_context)
         self.canvas.status.connect(lambda s: self.statusBar().showMessage(s))
 
     def _activate_tool(self, tool: Tool):
@@ -1319,67 +1324,161 @@ class MainWindow(QMainWindow):
         mask = measure_ops.polygon_to_mask(polygon, (h, w))
         return measure_ops.measure_mask(mask, self.calibration)
 
+    # ---- several tubes: which one an edit is about ---------------------- #
+    def _shape(self) -> tuple[int, int]:
+        return self.loaded.analysis_gray().shape
+
+    def _allows_several_tubes(self) -> bool:
+        """Whether a tube drawn clear of the existing ones is added beside them.
+
+        True once the image already holds several, or when "Detect every sieve
+        tube in the frame" is ticked. Otherwise a drawn tube replaces the one
+        there is, as it always has.
+        """
+        return (len(self.result.tubes) > 1
+                or not self.params_panel.params().segmentation.single_tube)
+
+    def _current_tube_id(self) -> int | None:
+        """The active tube if it still exists, else the first tube."""
+        ids = [t.id for t in self.result.tubes] if self.result is not None else []
+        if self._active_tube_id in ids:
+            return self._active_tube_id
+        return ids[0] if ids else None
+
+    def _tube_for_region(self, polygon) -> int | None:
+        """The tube a drawn plate or intact outline belongs to."""
+        if len(self.result.tubes) > 1:
+            hit = tube_ops.tube_overlapping(self.result, polygon, self._shape(), min_share=0.0)
+            if hit is not None:
+                return hit
+        return self._current_tube_id()
+
+    def _active_plate(self):
+        """The plate the ribbon's per-plate controls act on."""
+        if self.result is None or not self.result.plates:
+            return None
+        mine = tube_ops.plates_of(self.result, self._current_tube_id())
+        return mine[0] if mine else self.result.plates[0]
+
+    def _tube_tag(self, tube_id) -> str:
+        """" 2" when the image holds several tubes, so messages say which one."""
+        return f" {tube_id}" if len(self.result.tubes) > 1 and tube_id is not None else ""
+
     def _set_tube(self, polygon, *, redetect: bool):
-        """Replace the single sieve tube; optionally auto-detect pores inside it.
+        """Replace a sieve tube, or add one; optionally detect the pores inside it.
 
         Adjusting a region re-runs everything nested inside it, because the
         containment hierarchy makes the inner measurements meaningless otherwise:
         a new **tube** re-detects the plate and the pores, and a new **plate**
         re-detects the pores (see :meth:`_set_plate`).
+
+        With one tube per image the drawn outline replaces the tube. Where
+        several are allowed (:meth:`_allows_several_tubes`) it replaces the
+        tube it overlaps and is added as a new tube if it overlaps none. Tubes
+        never overlap: the part of the outline inside another tube is cut off.
         """
-        meas = self._measure_polygon(polygon)
+        shape = self._shape()
+        several = self._allows_several_tubes()
+        target = None
+        if self.result.tubes:
+            target = (tube_ops.tube_overlapping(self.result, polygon, shape) if several
+                      else self.result.tubes[0].id)
+        mask = measure_ops.polygon_to_mask(polygon, shape)
+        if several:
+            mask &= ~tube_ops.other_tubes_mask(self.result, target, shape)
+        meas = measure_ops.measure_mask(mask, self.calibration) if mask.any() else None
         if meas is None:
+            if several and len(polygon) >= 3:
+                self.statusBar().showMessage("That outline lies inside another sieve tube.")
             return
         self._push_undo()
-        self.result.tubes = [TubeMeasurement(
-            id=1, area_um2=meas.area_um2, perimeter_um=meas.perimeter_um,
+        tube_id = target if target is not None else tube_ops.next_id(self.result.tubes)
+        tube = TubeMeasurement(
+            id=tube_id, area_um2=meas.area_um2, perimeter_um=meas.perimeter_um,
             equivalent_diameter_um=meas.equivalent_diameter_um,
             centroid_px=meas.centroid_px, edge_touching=meas.edge_touching,
-            source=MeasurementSource.MANUAL, polygon=meas.polygon)]
+            source=MeasurementSource.MANUAL, polygon=meas.polygon)
+        if not several:
+            self.result.tubes = [tube]
+        elif target is None:
+            self.result.tubes.append(tube)
+        else:
+            self.result.tubes = [tube if t.id == tube_id else t for t in self.result.tubes]
+        self._active_tube_id = tube_id
+        added = several and target is None
         if redetect:
             # A redraw re-runs the detector (a second or two): say so, since a
             # silent pause after the double-click reads as nothing happening.
-            self.statusBar().showMessage("Tube set; re-detecting the plate and pores inside it…")
+            self.statusBar().showMessage(
+                f"Tube{self._tube_tag(tube_id)} set; re-detecting the plate and pores inside it…")
             QApplication.processEvents()
+            if several:
+                # Only this tube's plate and pores go; the other tubes keep theirs.
+                old = tube_ops.drop_plates_of(self.result, tube_id)
+                plate_id = old[0] if old else tube_ops.next_id(self.result.plates)
+            else:
+                self.result.plates, self.result.pores, plate_id = [], [], 1
             QApplication.setOverrideCursor(Qt.WaitCursor)
             try:
                 pores, plate_poly = detect_pores_in_region(
-                    self.loaded.analysis_gray(), polygon, self.calibration,
-                    self.params_panel.params(), plate_id=1)
+                    self.loaded.analysis_gray(), meas.polygon, self.calibration,
+                    self.params_panel.params(),
+                    start_pore_id=tube_ops.next_id(self.result.pores), plate_id=plate_id)
             finally:
                 QApplication.restoreOverrideCursor()
-            self.result.pores = pores
+            self.result.pores.extend(pores)
             plate_meas = self._measure_polygon(plate_poly) or meas
-            self.result.plates = [PlateMeasurement(
-                id=1, area_um2=plate_meas.area_um2, perimeter_um=plate_meas.perimeter_um,
+            self.result.plates.append(PlateMeasurement(
+                id=plate_id, area_um2=plate_meas.area_um2, perimeter_um=plate_meas.perimeter_um,
                 centroid_px=plate_meas.centroid_px, source=MeasurementSource.AUTO,
-                tube_id=1, polygon=plate_meas.polygon)]
-            self.statusBar().showMessage(f"Tube set; detected {len(pores)} pore(s) inside.")
+                tube_id=tube_id, polygon=plate_meas.polygon))
+            self.statusBar().showMessage(
+                f"Tube{self._tube_tag(tube_id)} {'added' if added else 'set'}; "
+                f"detected {len(pores)} pore(s) inside.")
+        self._sync_partial_action()
         self._recompute_and_refresh()
 
     def _set_plate(self, polygon, *, redetect: bool = True):
-        """Replace the sieve plate and re-detect the pores inside it.
+        """Replace a sieve plate and re-detect the pores inside it.
 
         The counterpart of :meth:`_set_tube`: adjusting a region re-runs whatever
         it contains. A new plate boundary changes which pores belong to the plate
         and what the detector sees inside it, so simply dropping the pores that
         now fall outside would leave the ones inside stale, and would never find
         pores in a region the old plate excluded.
+
+        With several tubes the plate belongs to the tube it was drawn in, and
+        only that tube's plate and pores change.
         """
+        several = len(self.result.tubes) > 1
+        tube_id = self._tube_for_region(polygon)
         # Containment: the sieve plate must sit within the sieve tube.
-        polygon = self._clip_polygon_to_tube(polygon)
+        polygon = self._clip_polygon_to_tube(polygon, tube_id)
         meas = self._measure_polygon(polygon)
         if meas is None:
             self.statusBar().showMessage("Plate must lie within the sieve tube.")
             return
         self._push_undo()
-        self.result.plates = [PlateMeasurement(
-            id=1, area_um2=meas.area_um2, perimeter_um=meas.perimeter_um,
+        if several:
+            mine = {pl.id for pl in tube_ops.plates_of(self.result, tube_id)}
+            plate_id = min(mine) if mine else tube_ops.next_id(self.result.plates)
+            others = [p for p in self.result.pores if p.plate_id not in mine]
+            old_pores = [p for p in self.result.pores if p.plate_id in mine]
+            self.result.plates = [pl for pl in self.result.plates if pl.id not in mine]
+        else:
+            # One tube: every pore in the image belongs to this plate.
+            plate_id, others, old_pores = 1, [], list(self.result.pores)
+            self.result.plates = []
+        self.result.plates.append(PlateMeasurement(
+            id=plate_id, area_um2=meas.area_um2, perimeter_um=meas.perimeter_um,
             centroid_px=meas.centroid_px, source=MeasurementSource.MANUAL,
-            tube_id=1, polygon=meas.polygon)]
+            tube_id=tube_id if tube_id is not None else 1, polygon=meas.polygon))
+        if tube_id is not None:
+            self._active_tube_id = tube_id
+        tag = self._tube_tag(tube_id)
 
         if redetect:
-            self.statusBar().showMessage("Plate set; re-detecting the pores inside it…")
+            self.statusBar().showMessage(f"Plate{tag} set; re-detecting the pores inside it…")
             QApplication.processEvents()
             QApplication.setOverrideCursor(Qt.WaitCursor)
             try:
@@ -1387,23 +1486,24 @@ class MainWindow(QMainWindow):
                 # that comes back is ignored: the drawn one is the instruction.
                 pores, _ = detect_pores_in_region(
                     self.loaded.analysis_gray(), meas.polygon, self.calibration,
-                    self.params_panel.params(), plate_id=1)
+                    self.params_panel.params(),
+                    start_pore_id=tube_ops.next_id(others), plate_id=plate_id)
             finally:
                 QApplication.restoreOverrideCursor()
-            self.result.pores = pores
-            msg = f"Plate set; re-detected {len(pores)} pore(s) inside."
+            mine_now = pores
+            msg = f"Plate{tag} set; re-detected {len(pores)} pore(s) inside."
         else:
             # Containment only: drop the pores that now fall outside the plate.
-            kept = [p for p in self.result.pores
-                    if self._plate_containing(p.centroid_px) == 1]
-            removed = len(self.result.pores) - len(kept)
-            self.result.pores = kept
-            msg = "Plate set."
+            mine_now = [p for p in old_pores if self._in_polygon(meas.polygon, p.centroid_px)]
+            removed = len(old_pores) - len(mine_now)
+            msg = f"Plate{tag} set."
             if removed:
                 msg += f" Removed {removed} pore(s) outside the plate."
 
-        for p in self.result.pores:
-            p.plate_id = 1
+        for p in mine_now:
+            p.plate_id = plate_id
+        self.result.pores = others + mine_now
+        self._sync_partial_action()
         self._recompute_and_refresh()
         self.statusBar().showMessage(msg)
 
@@ -1418,15 +1518,22 @@ class MainWindow(QMainWindow):
         if not self.result.plates:
             self.statusBar().showMessage("Set the sieve plate first.")
             return
-        polygon = self._clip_polygon_to_tube(polygon)
+        tube_id = self._tube_for_region(polygon)
+        polygon = self._clip_polygon_to_tube(polygon, tube_id)
         meas = self._measure_polygon(polygon)
         if meas is None:
             self.statusBar().showMessage("The intact outline must lie within the sieve tube.")
             return
+        mine = tube_ops.plates_of(self.result, tube_id)
+        if len(self.result.tubes) > 1 and not mine:
+            self.statusBar().showMessage(f"Sieve tube{self._tube_tag(tube_id)} has no plate yet.")
+            return
         self._push_undo()
-        pl = self.result.plates[0]
+        pl = mine[0] if mine else self.result.plates[0]
         pl.intact_polygon = meas.polygon
         pl.partial = True
+        if tube_id is not None:
+            self._active_tube_id = tube_id
         self._sync_partial_action()
         self._recompute_and_refresh()
         cp = self.params_panel.params().conductivity
@@ -1437,29 +1544,79 @@ class MainWindow(QMainWindow):
         else:
             self.statusBar().showMessage("Intact outline saved; reconstruction now uses it.")
 
-    def _toggle_partial(self, checked: bool):
+    def _toggle_partial(self, checked: bool, tube_id: int | None = None):
         if self.result is None or not self.result.plates:
             return
-        pl = self.result.plates[0]
-        if pl.partial == bool(checked):
+        if tube_id is not None:
+            self._active_tube_id = tube_id
+        pl = self._active_plate()
+        if pl is None or pl.partial == bool(checked):
+            self._sync_partial_action()
             return
         self._push_undo()
         pl.partial = bool(checked)
         if not checked:
             pl.intact_polygon = []          # a plate declared whole has no intact outline
+        self._sync_partial_action()
         self._recompute_and_refresh()
+        if len(self.result.tubes) > 1:
+            self.statusBar().showMessage(
+                f"Plate of sieve tube {pl.tube_id} marked as "
+                f"{'cut away or occluded' if checked else 'whole'}.")
 
     def _sync_partial_action(self):
-        """Reflect the open plate's judgement on the ribbon without re-triggering it."""
+        """Reflect the active plate's judgement on the ribbon without re-triggering it."""
         act = getattr(self, "act_partial", None)
         if act is None:
             return
-        on = bool(self.result and self.result.plates and self.result.plates[0].partial)
+        pl = self._active_plate()
         act.blockSignals(True)
         try:
-            act.setChecked(on)
+            act.setChecked(bool(pl is not None and pl.partial))
         finally:
             act.blockSignals(False)
+
+    def _delete_tube(self, tube_id: int):
+        """Remove one sieve tube with its plate and pores (undoable)."""
+        if self.result is None or tube_id not in [t.id for t in self.result.tubes]:
+            return
+        self._push_undo()
+        n = tube_ops.remove_tube(self.result, tube_id)
+        if self._active_tube_id == tube_id:
+            self._active_tube_id = None
+        self._sync_partial_action()
+        self._recompute_and_refresh()
+        self.statusBar().showMessage(
+            f"Sieve tube {tube_id} deleted with its plate and {n} pore(s). Undo restores it.")
+
+    def _exec_menu(self, menu: QMenu):
+        """Show a context menu at the cursor and return the chosen action."""
+        return menu.exec(QCursor.pos())
+
+    def _on_canvas_context(self, x: float, y: float):
+        """Right-click inside a tube: the actions that apply to that one tube."""
+        if self.result is None:
+            return
+        tube_id = tube_ops.tube_at(self.result, (x, y))
+        if tube_id is None:
+            return
+        self._active_tube_id = tube_id
+        self._sync_partial_action()
+        plates = tube_ops.plates_of(self.result, tube_id)
+        menu = QMenu(self)
+        title = menu.addAction(f"Sieve tube {tube_id}")
+        title.setEnabled(False)
+        menu.addSeparator()
+        act_cut = menu.addAction("Plate is cut away or occluded")
+        act_cut.setCheckable(True)
+        act_cut.setChecked(bool(plates and plates[0].partial))
+        act_cut.setEnabled(bool(plates))
+        act_del = menu.addAction("Delete this sieve tube (with its plate and pores)")
+        chosen = self._exec_menu(menu)
+        if chosen == act_cut:
+            self._toggle_partial(act_cut.isChecked(), tube_id)
+        elif chosen == act_del:
+            self._delete_tube(tube_id)
 
     def _add_pore_from_polygon(self, polygon):
         meas = self._measure_polygon(polygon)
@@ -1519,17 +1676,19 @@ class MainWindow(QMainWindow):
             if self._plate_containing(centroid) is None:
                 return False, "Pore must be inside the sieve plate."
         elif self.result.tubes:
-            if not self._in_polygon(self.result.tubes[0].polygon, centroid):
+            if tube_ops.tube_at(self.result, centroid) is None:
                 return False, "Pore must be inside the sieve tube."
         return True, ""
 
-    def _clip_polygon_to_tube(self, polygon):
-        """Intersect a polygon with the sieve tube so the plate stays within it."""
-        if not self.result.tubes or len(self.result.tubes[0].polygon) < 3:
+    def _clip_polygon_to_tube(self, polygon, tube_id: int | None = None):
+        """Intersect a polygon with its sieve tube so the plate stays within it."""
+        tube = next((t for t in self.result.tubes if t.id == tube_id), None) \
+            or (self.result.tubes[0] if self.result.tubes else None)
+        if tube is None or len(tube.polygon) < 3:
             return polygon
         h, w = self.loaded.analysis_gray().shape
         pmask = measure_ops.polygon_to_mask(polygon, (h, w))
-        tmask = measure_ops.polygon_to_mask(self.result.tubes[0].polygon, (h, w))
+        tmask = measure_ops.polygon_to_mask(tube.polygon, (h, w))
         inter = pmask & tmask
         if not inter.any():
             return polygon

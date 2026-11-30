@@ -155,6 +155,12 @@ def render_overlay(
         for t in result.tubes:
             if len(t.polygon) >= 3:
                 cv2.polylines(canvas, [_poly(t.polygon)], True, COLOR_TUBE, tube_w)
+                if len(result.tubes) > 1:
+                    # Several tubes: number them, as the tables do.
+                    tx, ty = min(t.polygon, key=lambda pt: pt[1])
+                    _label_with_halo(canvas, f"Tube {t.id}",
+                                     (int(tx), max(int(30 * scale), int(ty) - int(12 * scale))),
+                                     COLOR_TUBE, max(0.8, font_scale * 2.0), lab_th + 1)
     if show_plates:
         for p in result.plates:
             if len(p.polygon) >= 3:

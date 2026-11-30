@@ -1,0 +1,41 @@
+{
+  "name": "Desmond_unet_v3.1",
+  "app_version": "0.3.1",
+  "created_utc": "2026-11-30T08:06:43.706726+00:00",
+  "arch": "context_unet",
+  "base_channels": 16,
+  "input": "1x1xHxW float [0,1], whole frame at train_um_per_px, databar removed",
+  "output_channels": [
+    "plate",
+    "tube"
+  ],
+  "output": "plate + tube foreground probability (independent sigmoids)",
+  "epochs": 150,
+  "canvas": 384,
+  "lr": 0.002,
+  "n_train": 105,
+  "n_val": 12,
+  "n_test": 30,
+  "validation": {
+    "n": 12,
+    "tube_iou_mean": 0.8929,
+    "tube_iou_median": 0.9316,
+    "tube_iou_below_0.5": 0,
+    "plate_iou_mean": 0.798
+  },
+  "test": {
+    "n": 30,
+    "tube_iou_mean": 0.8371,
+    "tube_iou_median": 0.9002,
+    "tube_iou_below_0.5": 2,
+    "plate_iou_mean": 0.7991
+  },
+  "test_note": "Whole-image IoU of the selected tube component at the training pixel size, on images never used for training or model selection.",
+  "dataset_dir": "training_runs/v3_1/dataset",
+  "train_um_per_px": 0.12,
+  "listed": false,
+  "role": "regions",
+  "role_note": "Not offered in the model menu. Supplies the plate and tube probability channels to Desmond_unet_v3. It is run on the whole frame resampled to train_um_per_px, so its receptive field spans the tube and its neighbours.",
+  "train_um_per_px_note": "Pixel size every training frame was resampled to, databar removed. Inference resamples finer images to this scale; coarser ones run as they are.",
+  "dataset_note": "147 reviewed images: the 71 of v2.1, 66 hand-drawn tubes of the SP24SP P1S1 2m and 3m series, and the 10 Pair Test images. Split stratified by source into 105 train, 12 validation, 30 test (scripts/build_v31_dataset.py)."
+}

@@ -1,4 +1,10 @@
-"""Train the pore-segmentation U-Net and export it to ONNX.
+"""Train the segmentation networks and export them to ONNX.
+
+Two trainers live here: :func:`train_model` (the pore U-Net, and the older
+three-channel variant, on native-scale crops) and :func:`train_region_model`
+(the whole-frame plate and tube network). The original notes follow.
+
+Train the pore-segmentation U-Net and export it to ONNX.
 
 Developer-only (PyTorch, the ``phloemetry[train]`` extra). Reads a dataset built
 by :func:`phloemetry.core.dataset.export_training_dataset` (images + binary pore
@@ -245,3 +251,215 @@ def _export_onnx(model, device, path: Path):
         torch.onnx.export(model, dummy, str(path), dynamo=False, **kwargs)
     except TypeError:
         torch.onnx.export(model, dummy, str(path), **kwargs)
+
+
+# --------------------------------------------------------------------------- #
+# Whole-frame region model (plate + tube)
+# --------------------------------------------------------------------------- #
+#: Output-channel order of the whole-frame region model. Written to the model
+#: card as ``output_channels``; ``ModelStrategy`` looks the channels up by name.
+REGION_CHANNELS = ("plate", "tube")
+
+
+class WholeFrameDataset:
+    """Whole micrographs at the dataset's coarse pixel size, on a fixed canvas.
+
+    Each sample is the full frame under a random rotation, scale, shift and
+    mirror, so the network always sees the tube together with its neighbours.
+    A crop only happens when a frame is larger than the canvas.
+    """
+
+    def __init__(self, dataset_dir: Path, names: list[str], canvas: int = 384,
+                 channels: tuple[str, ...] = REGION_CHANNELS):
+        self.dir, self.names, self.canvas = Path(dataset_dir), names, canvas
+        self.channels = tuple(channels)
+        self._cache: dict[str, tuple] = {}
+
+    def __len__(self):
+        return len(self.names)
+
+    def load(self, name: str):
+        if name not in self._cache:
+            stem = Path(name).stem
+            img = cv2.imread(str(self.dir / "images" / name), cv2.IMREAD_GRAYSCALE)
+            masks = [cv2.imread(str(self.dir / "masks" / ch / f"{stem}.png"),
+                                cv2.IMREAD_GRAYSCALE) for ch in self.channels]
+            if img is None or any(m is None for m in masks):
+                raise FileNotFoundError(f"image or mask missing for {name}")
+            self._cache[name] = (img, [(m > 127).astype(np.uint8) for m in masks])
+        return self._cache[name]
+
+    def __getitem__(self, idx):
+        import torch
+        img, masks = self.load(self.names[idx])
+        h, w = img.shape
+        s = self.canvas
+        scale = random.uniform(0.75, 1.3)
+        m = cv2.getRotationMatrix2D((w / 2, h / 2), random.uniform(0, 360), scale)
+        m[0, 2] += s / 2 - w / 2 + random.uniform(-0.1, 0.1) * s
+        m[1, 2] += s / 2 - h / 2 + random.uniform(-0.1, 0.1) * s
+        if random.random() < 0.5:                       # mirror
+            m = (np.array([[-1.0, 0, s], [0, 1, 0]]) @ np.vstack([m, [0, 0, 1]]))
+        m = m[:2]
+        x = cv2.warpAffine(img, m, (s, s), flags=cv2.INTER_LINEAR,
+                           borderMode=cv2.BORDER_REFLECT_101).astype(np.float32) / 255.0
+        ys = [cv2.warpAffine(k, m, (s, s), flags=cv2.INTER_NEAREST,
+                             borderMode=cv2.BORDER_REFLECT_101) for k in masks]
+        # Brightness, contrast and gamma differ between sessions and detectors.
+        x = np.clip((x - 0.5) * random.uniform(0.75, 1.3) + 0.5
+                    + random.uniform(-0.1, 0.1), 0.0, 1.0) ** random.uniform(0.75, 1.35)
+        if random.random() < 0.3:
+            x = cv2.GaussianBlur(x, (0, 0), random.uniform(0.5, 1.2))
+        return torch.from_numpy(x)[None], torch.from_numpy(np.stack(ys).astype(np.float32))
+
+
+def select_tube_component(tube: np.ndarray, plate: np.ndarray) -> np.ndarray:
+    """The connected part of ``tube`` that holds most of ``plate`` (else the
+    largest), with holes filled. The same rule the app applies at inference."""
+    from scipy import ndimage as ndi
+    labels, n = ndi.label(tube)
+    if n == 0:
+        return tube.astype(bool)
+    idx = range(1, n + 1)
+    overlap = ndi.sum(plate, labels, idx) if plate.any() else np.zeros(n)
+    best = int(np.argmax(overlap)) + 1 if np.max(overlap) > 0 else \
+        int(np.argmax(ndi.sum(tube, labels, idx))) + 1
+    return ndi.binary_fill_holes(labels == best)
+
+
+def _whole_image_scores(model, data: "WholeFrameDataset", names: list[str], device) -> dict:
+    """Whole-image IoU of the tube (after component selection) and the plate."""
+    import torch
+    i_plate, i_tube = data.channels.index("plate"), data.channels.index("tube")
+    out = {}
+    model.eval()
+    with torch.no_grad():
+        for name in names:
+            img, masks = data.load(name)
+            h, w = img.shape
+            x = np.pad(img.astype(np.float32) / 255.0,
+                       ((0, (-h) % 16), (0, (-w) % 16)), mode="reflect")
+            prob = torch.sigmoid(model(torch.from_numpy(x)[None, None].to(device)))
+            prob = prob[0].cpu().numpy()[:, :h, :w]
+            plate = prob[i_plate] >= 0.5
+            tube = select_tube_component(prob[i_tube] >= 0.5, plate)
+
+            def iou(a, b):
+                union = (a | b).sum()
+                return float((a & b).sum() / union) if union else 0.0
+            out[name] = {"tube": iou(tube, masks[i_tube] > 0),
+                         "plate": iou(plate, masks[i_plate] > 0)}
+    model.train()
+    return out
+
+
+def train_region_model(dataset_dir: str | Path, out_dir: str | Path, *,
+                       epochs: int = 150, batch_size: int = 8, lr: float = 2e-3,
+                       canvas: int = 384, base: int = 16, seed: int = 0) -> dict:
+    """Train the whole-frame plate and tube network; export ONNX and a card.
+
+    ``dataset_dir`` holds whole frames resampled to one coarse pixel size with
+    the databar removed (``scripts/build_v31_dataset.py``). Validation scores
+    whole images, not crops, and the checkpoint with the best mean validation
+    tube IoU is kept. If ``splits.json`` has a ``test`` list it is scored once,
+    after training, and never used to choose anything.
+    """
+    _require_torch()
+    import torch
+    from torch.utils.data import DataLoader
+
+    from .unet import ContextUNet
+
+    torch.manual_seed(seed)
+    random.seed(seed)
+    np.random.seed(seed)
+    dataset_dir, out_dir = Path(dataset_dir), Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    splits = json.loads((dataset_dir / "splits.json").read_text(encoding="utf-8"))
+    train_names, val_names = splits.get("train", []), splits.get("val", [])
+    test_names = splits.get("test", [])
+    if not train_names:
+        raise ValueError(f"No training images in {dataset_dir}/splits.json")
+
+    if torch.cuda.is_available():
+        device = "cuda"
+    elif getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
+        device = "mps"
+    else:
+        device = "cpu"
+    print(f"training on: {device}  |  whole frames, channels: {REGION_CHANNELS}")
+    data = WholeFrameDataset(dataset_dir, train_names, canvas)
+    loader = DataLoader(data, batch_size=batch_size, shuffle=True, drop_last=False)
+    model = ContextUNet(base=base, out_channels=len(REGION_CHANNELS)).to(device)
+    opt = torch.optim.AdamW(model.parameters(), lr=lr / 2, weight_decay=1e-4)
+    sched = torch.optim.lr_scheduler.OneCycleLR(
+        opt, max_lr=lr, total_steps=epochs * max(1, len(loader)))
+    bce = torch.nn.BCEWithLogitsLoss()
+
+    best, best_state, best_scores = -1.0, None, None
+    for ep in range(1, epochs + 1):
+        losses = []
+        for x, y in loader:
+            x, y = x.to(device), y.to(device)
+            opt.zero_grad()
+            logit = model(x)
+            prob = torch.sigmoid(logit)
+            # Dice per channel, then averaged: no channel outweighs another.
+            dims = (0, 2, 3)
+            dice = 1 - (2 * (prob * y).sum(dims) + 1) / (prob.sum(dims) + y.sum(dims) + 1)
+            loss = bce(logit, y) + dice.mean()
+            loss.backward()
+            opt.step()
+            sched.step()
+            losses.append(loss.item())
+        msg = f"epoch {ep:3d}/{epochs}  loss={np.mean(losses):.4f}"
+        if val_names and (ep % 5 == 0 or ep == epochs):
+            scores = _whole_image_scores(model, data, val_names, device)
+            tube = float(np.mean([s["tube"] for s in scores.values()]))
+            msg += f"  val tube IoU={tube:.4f}"
+            if tube > best and ep >= epochs // 3:
+                best, best_scores = tube, scores
+                best_state = {k: v.detach().cpu().clone()
+                              for k, v in model.state_dict().items()}
+        print(msg, flush=True)
+    if best_state is not None:
+        model.load_state_dict(best_state)
+
+    def _summary(scores):
+        if not scores:
+            return None
+        t = [s["tube"] for s in scores.values()]
+        return {"n": len(t), "tube_iou_mean": round(float(np.mean(t)), 4),
+                "tube_iou_median": round(float(np.median(t)), 4),
+                "tube_iou_below_0.5": int(sum(v < 0.5 for v in t)),
+                "plate_iou_mean": round(float(np.mean(
+                    [s["plate"] for s in scores.values()])), 4)}
+
+    test_scores = _whole_image_scores(model, data, test_names, device) if test_names else {}
+    onnx_path = out_dir / "model.onnx"
+    _export_onnx(model.to("cpu"), "cpu", onnx_path)
+    stats = {}
+    try:
+        stats = json.loads((dataset_dir / "dataset_stats.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pass
+    card = {
+        "name": out_dir.name, "app_version": __version__,
+        "created_utc": datetime.now(timezone.utc).isoformat(),
+        "arch": "context_unet", "base_channels": base,
+        "input": "1x1xHxW float [0,1], whole frame at train_um_per_px, databar removed",
+        "output_channels": list(REGION_CHANNELS),
+        "output": "plate + tube foreground probability (independent sigmoids)",
+        "epochs": epochs, "canvas": canvas, "lr": lr,
+        "n_train": len(train_names), "n_val": len(val_names), "n_test": len(test_names),
+        "validation": _summary(best_scores), "test": _summary(test_scores),
+        "test_note": ("Whole-image IoU of the selected tube component at the training "
+                      "pixel size, on images never used for training or model selection."),
+        "dataset_dir": str(dataset_dir),
+        "train_um_per_px": stats.get("train_um_per_px"),
+        "listed": False, "role": "regions",
+    }
+    (out_dir / "model_card.json").write_text(json.dumps(card, indent=2), encoding="utf-8")
+    (out_dir / "test_scores.json").write_text(json.dumps(test_scores, indent=1), encoding="utf-8")
+    print(f"\nSaved {onnx_path}\nvalidation: {card['validation']}\ntest: {card['test']}")
+    return card

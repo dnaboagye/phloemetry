@@ -9,6 +9,8 @@ they predict:
 | **Desmond_unet_v1** | 1 — `pore` | pore foreground only | sieve tube **and** plate geometry (classical pore-clustering) | **bundled** |
 | **Desmond_unet_v2** (0.3.0) | 1 — `pore` (v1's weights) + companion | pores from v1; plate and tube channels from **v2.1** run alongside, used to anchor the tube | the plate is the convex hull of the pores clipped to the tube (§7.6 / §7.7 of ALGORITHMS.md) | **bundled**, the default choice |
 | **Desmond_unet_v2.1** | 3 — `pore, plate, tube` | trained on 71 reviewed images from four projects, scale-normalised to 0.0358 µm/px | — | bundled but **hidden** from the menu: it serves v2 (`"listed": false` in its card) |
+| **Desmond_unet_v3** | 1 — `pore` (v1's weights) + companion | pores from v1; the sieve tube from **v3.1**'s tube channel | the plate is the convex hull of the pores clipped to the tube | **bundled**, listed |
+| **Desmond_unet_v3.1** | 2 — `plate, tube` | whole frames at 0.12 µm/px, 147 reviewed images (105 train / 12 validation / 30 test) | — | bundled but **hidden**: it serves v3 |
 | *Desmond_unet_v2 (2026-07, experimental)* | 3 — `pore, plate, tube` | first multi-region model | classical only as fallback | `models_experimental/` |
 
 As of 0.2.0 only **v1 is bundled** in the packaged app: v2's pore Dice is a little
@@ -161,6 +163,82 @@ Whatever the profile, the plate is clipped to the tube and a pore whose centre
 falls outside the plate is excluded (`outside plate`), so the tube ⊃ plate ⊃
 pores hierarchy holds for every detector.
 
+## Desmond_unet_v3 = v1's pores + a whole-frame region model (v3.1)
+
+The v2.1 region network is the pore U-Net with three outputs. Its receptive
+field is 92 px, which is 3.3 µm at the training scale, and it was trained on
+256 px crops. A sieve tube in the reviewed set is 12 to 37 µm across. From a
+3.3 µm window a pixel in the open lumen cannot be told from one in the next
+cell, and the tube channel that resulted follows the pore field: its median IoU
+with the reviewed tube is 0.68 on its own training images. More labelled images
+do not change that. The measurements are in `docs/DETECTION_ASSESSMENT.md`.
+
+v3.1 is a separate network for the regions only (`ml.unet.ContextUNet`: four
+downsampling levels, a dilated bottleneck, 16 base channels, 6.3 MB as ONNX).
+It is given the whole frame resampled to 0.12 µm/px with the databar removed,
+where its receptive field is about 380 px (46 µm), and it predicts
+`[plate, tube]`. Training uses whole frames under random rotation, scale, shift,
+mirror and contrast changes (`ml.train.train_region_model`). The Dice term is
+averaged per channel, validation scores whole images after the tube component
+is selected, and the 30-image test list is scored once at the end.
+
+| | n | Tube IoU mean | median | Below 0.5 |
+|---|---:|---:|---:|---:|
+| Validation (selects the checkpoint), at 0.12 µm/px | 12 | 0.893 | 0.932 | 0 |
+| Test, at 0.12 µm/px | 30 | 0.837 | 0.900 | 2 |
+| Test, v3 through the full pipeline at full resolution | 30 | 0.844 | 0.900 | 2 |
+| Test, v2 through the full pipeline | 30 | 0.776 | 0.816 | 3 |
+
+On the test images v3 was better than v2 by more than 0.02 IoU on 23 and worse
+on 6 (paired difference +0.069, 95 % bootstrap interval +0.012 to +0.125). Half
+of the test images were in v2.1's training set and several of their reviewed
+outlines are v2's own output accepted by the reviewer, so the comparison
+favours v2. The split is by image, stratified by source; it is not by plant.
+
+**Desmond_unet_v3** carries the profile
+`{"regions": "Desmond_unet_v3.1", "plate": "pore_hull", "tube": "learned"}`.
+The `tube` key is new:
+
+| value | meaning |
+|-------|---------|
+| `"wall_or_hull"` (default) | the 0.3.0 rule (`choose_tube`): a closed wall cell that holds the learned plate, else the hull of learned tube and plate |
+| `"learned"` | the region model's tube channel, thresholded at 0.5, one connected part per tube with holes filled; a part covering two plates is divided between them. The main tube is the one with the largest central plate, or the one holding the top pore field when that field is the bigger plate. Its outline is then made smooth: spurs thinner than 3 µm trimmed, convex hull taken. If no part holds the pore field, the tube is built from it by the classical route (`docs/ALGORITHMS.md` §7.7a) |
+
+A region model's card names its channels in `output_channels`, and
+`ModelStrategy.region_channel_indices` finds plate and tube by name, so a
+two-channel region model needs no code change. A card without the field is read
+as `[pore, plate, tube]`.
+
+To retrain it:
+
+```bash
+python scripts/build_v31_dataset.py training_runs/v3_1/dataset \
+    --dataset training_runs/v2_1/dataset \
+    --annotations "<project>/annotations::manual::* 2m_*,* 3m_*" \
+    --annotations "<another project>/annotations"
+phloemetry train training_runs/v3_1/dataset -o Desmond_unet_v3.1 --whole-frame --epochs 150
+```
+
+Training took 25 minutes on an M1 laptop. Known limits: the reviewed outlines
+were traced to two definitions (on the wall crest in July, 0.25 µm inside it in
+November), which the model averages; and every training image has one outlined
+tube, so a second plate-bearing tube in the frame was background during
+training. The model marks such neighbours on some frames and not on others
+(of eight further tubes found on the reviewed set, two came from its mask and
+six from closed wall cells).
+
+### Several tubes per image, and what that means for the next region model
+
+With "Detect every sieve tube in the frame" on, v3 reports every tube that
+shows a plate (`docs/ALGORITHMS.md` §7.7b), and tubes can be added, redrawn and
+deleted one at a time in the GUI. Saved results then hold several tubes, and
+`phloemetry dataset` and `scripts/build_v31_dataset.py` already rasterise every
+tube and plate of a result into the masks. A region model retrained on frames
+where all plate-bearing tubes are outlined would stop learning the neighbours as
+background. To let it separate adjacent tubes it also needs a channel that
+marks the wall between them (a boundary or centre-distance channel); the plate
+and tube channels alone merge two cells that share a wall.
+
 ## Inference at the training scale
 
 A convolutional network's receptive field is fixed in **pixels**, but a
@@ -204,6 +282,10 @@ Instance masks (`masks/pores_instance/`) and COCO annotations are also exported,
 the same dataset can train a Cellpose-style instance model instead if preferred.
 
 ## How to improve v2
+
+> Superseded for the tube and plate channels. The levers below assume the
+> 256 px crop design, whose limit is context, not data (see the v3 section
+> above). They still apply to the pore channel.
 
 The v2 tube is a real but modest win (IoU ~0.70). Concrete levers, roughly in
 order of expected payoff per unit effort:

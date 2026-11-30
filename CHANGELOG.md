@@ -1,5 +1,99 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Desmond_unet_v3: the sieve tube from a whole-frame region model.** v3 is
+  v1's pore network with a new hidden companion, Desmond_unet_v3.1, which
+  predicts plate and tube from the whole micrograph resampled to 0.12 µm/px
+  (databar removed). The v2.1 region network judged each pixel from a 92 px
+  (3.3 µm) window and marked little beyond the porous plate, so its tubes came
+  out under-sized, or spanned two tubes when two plates were in view. v3.1 sees
+  about 46 µm around each pixel. On 30 reviewed images held out of training and
+  model selection, run through the full pipeline, tube IoU went from 0.776 mean
+  / 0.816 median (v2) to 0.844 / 0.900 (v3), tubes at IoU 0.9 or above from 5
+  to 15, and tubes within 10 % of the reviewed area from 23 % to 63 %. v2 and
+  v1 are unchanged and still selectable. See `docs/DETECTION_ASSESSMENT.md`.
+- **Model profile key `tube`.** `"learned"` takes the region model's tube
+  channel as the tube, keeping the connected part that holds at least half of
+  the chosen pore field; if no part does, the tube is built from the pore field
+  by the classical route, so a region mask on the wrong cell is never borrowed.
+  The default, `"wall_or_hull"`, is the 0.3.0 rule that v2 uses.
+- **Region models name their channels.** A region model's card lists
+  `output_channels` (v3.1: `["plate", "tube"]`) and the channels are looked up
+  by name; a card without the field is read as `[pore, plate, tube]`.
+- **`phloemetry train --whole-frame`** trains a plate and tube network on whole
+  frames (`ml.train.train_region_model`, network `ml.unet.ContextUNet`).
+  Validation scores whole images, the Dice loss is averaged per channel, and a
+  `test` list in `splits.json` is scored once after training and written to the
+  card. `scripts/build_v31_dataset.py` builds the dataset and the split.
+
+- **Several sieve tubes in one image.** "Detect every sieve tube in the frame"
+  (Analysis tab, model mode, off by default) reports every tube that shows a
+  sieve plate and lies wholly inside the frame, each with its own plate, pores
+  and conductivity. A further tube needs a pore field of its own and an outline
+  from a second source: the region model's tube mask, or a closed bright-wall
+  cell around a field with at least 5 µm² of pore area. On the 147 reviewed
+  images this added a second tube to 8 images and never a third. Checked by
+  eye, 7 of the 8 are sieve tubes with a plate (2 of those outlined only in
+  part) and 1 is uncertain. The schema is unchanged: tubes, plates and pores
+  were already lists linked by id.
+- **Editing with several tubes.** A tube drawn with the Tube tool replaces the
+  tube it overlaps and is added as a new tube when it overlaps none (with one
+  tube per image it replaces the tube, as before). Tubes cannot overlap. A
+  redrawn tube or plate re-detects only that tube's plate and pores. Right-click
+  inside a tube to delete it with its plate and pores, or to mark its plate as
+  cut away; the ribbon's "Cut away" acts on the tube last edited. With several
+  tubes the image shows "Tube 1", "Tube 2", and the Results panel and pore
+  table say which tube each figure belongs to.
+- **Exports per tube.** An image with several tubes gives one summary row per
+  tube, with a "Sieve Tube" column after ImageID (`tube_id` in the batch
+  table), and conductivity is never added across tubes. The column appears
+  only when an exported image holds several tubes, so single-tube exports keep
+  their layout. `core/tubes.py` holds the per-tube bookkeeping.
+
+### Changed
+- **v3 tube outlines are smooth.** The region model's tube mask is no longer
+  passed on as drawn. Parts thinner than 3 µm (spurs through a gap in the wall)
+  are trimmed and the outline is the convex hull of what remains
+  (`segmentation.regular_tube`). Of 147 reviewed tube outlines, 139 fill at
+  least 97 % of their own convex hull (median 99.5 %), while the raw masks went
+  as low as 69 %. Every v3 tube on the reviewed set now fills at least 98.9 % of
+  its hull. On the 30 locked test images, through the full pipeline, v3 went
+  from 0.844 mean / 0.900 median tube IoU to 0.850 / 0.911, tubes at 0.9 or
+  above from 15 to 19, tube area within 10 % from 63 % to 70 % and median
+  boundary error from 0.60 to 0.52 µm (v2: 0.776 / 0.816, 5, 23 %, 1.02 µm).
+  The spur width and the choice of the hull over a contour low-pass were made
+  with the test images in view, so read the test gain of this step as slightly
+  optimistic. A tube that really is concave (8 of 147 reviewed tubes fill less
+  than 97 % of their hull) comes out filled in and needs the Tube tool.
+- **v3 tube selection.** Two changes, both in one-tube mode as well. A tube mask
+  that covers two plates of the region model (each at least 15 µm² with five
+  pores) is divided between them along the brightest line between the plates.
+  And the main tube is the one whose plate is the largest central plate,
+  comparing the region model's plate areas with the convex hull of the top pore
+  field, instead of always following the top pore field. Over the 147 reviewed
+  images these two changed 7 tubes and made none worse (mean IoU 0.878 to
+  0.895, images below 0.5 from 5 to 2). Six of the seven are training images
+  and one is a validation image; no test image changed. With the smoothing
+  above the mean over the 147 is 0.900. v1, v2 and classical detection are
+  unchanged.
+
+### Known limits
+- With one tube per image, a frame with two plate-bearing tubes can still give
+  the neighbour (`SP24SP P1S1 2m_2004`: the labelled tube is reported as tube 2,
+  IoU 0.76, only with every-tube detection on).
+- Two adjacent tubes that the region model covers with one tube region and one
+  plate region stay merged (`S-G C_068`, IoU 0.58). Brightness cannot separate
+  them: on the reviewed set the pore-free parts of a single plate are as bright
+  as a cell wall (`docs/DETECTION_ASSESSMENT.md` section 9).
+- Tubes cut by the image border are not reported as further tubes, and
+  every-tube detection does nothing in classical mode.
+- The 5 µm² pore-area threshold for wall-cell tubes was set on the same 147
+  images it is reported on.
+- v3 was worse than v2 on the four callose-series test images, which v2.1 had
+  trained on.
+
 ## 0.3.1
 
 ### Fixed

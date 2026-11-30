@@ -61,3 +61,49 @@ class UNet(nn.Module):
         y1 = self.u1(torch.cat([self.up1(y2), x1], dim=1))
         y0 = self.u0(torch.cat([self.up0(y1), x0], dim=1))
         return self.head(y0)          # logits (H, W); sigmoid applied at inference
+
+
+class ContextUNet(nn.Module):
+    """Whole-frame region network: 4 downsampling levels and a dilated bottleneck.
+
+    The pore U-Net above sees a 92 px window, which is right for a pore and far
+    too small to decide which cell a lumen pixel belongs to. This network is run
+    on the whole micrograph at a coarse pixel size (see ``train_region_model``),
+    where its receptive field spans the frame, so the sieve tube is segmented
+    with the surrounding cells in view. Outputs are independent sigmoid masks
+    (logits), by default ``[plate, tube]``. Inputs are padded to a multiple of 16.
+    """
+
+    def __init__(self, base: int = 16, out_channels: int = 2):
+        super().__init__()
+        c = [base, base * 2, base * 4, base * 8, base * 8]
+        self.down = nn.ModuleList([
+            _DoubleConv(1, c[0]), _DoubleConv(c[0], c[1]),
+            _DoubleConv(c[1], c[2]), _DoubleConv(c[2], c[3])])
+        self.pool = nn.MaxPool2d(2)
+        self.bottom = nn.Sequential(
+            _DoubleConv(c[3], c[4]),
+            nn.Conv2d(c[4], c[4], 3, padding=2, dilation=2, bias=False),
+            nn.BatchNorm2d(c[4]), nn.ReLU(inplace=True),
+            nn.Conv2d(c[4], c[4], 3, padding=4, dilation=4, bias=False),
+            nn.BatchNorm2d(c[4]), nn.ReLU(inplace=True))
+        self.ups = nn.ModuleList([
+            nn.ConvTranspose2d(c[4], c[3], 2, stride=2),
+            nn.ConvTranspose2d(c[3], c[2], 2, stride=2),
+            nn.ConvTranspose2d(c[2], c[1], 2, stride=2),
+            nn.ConvTranspose2d(c[1], c[0], 2, stride=2)])
+        self.dec = nn.ModuleList([
+            _DoubleConv(c[3] * 2, c[3]), _DoubleConv(c[2] * 2, c[2]),
+            _DoubleConv(c[1] * 2, c[1]), _DoubleConv(c[0] * 2, c[0])])
+        self.head = nn.Conv2d(c[0], out_channels, 1)
+
+    def forward(self, x):
+        skips = []
+        for block in self.down:
+            x = block(x)
+            skips.append(x)
+            x = self.pool(x)
+        x = self.bottom(x)
+        for up, dec, skip in zip(self.ups, self.dec, reversed(skips)):
+            x = dec(torch.cat([up(x), skip], dim=1))
+        return self.head(x)

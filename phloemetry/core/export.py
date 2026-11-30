@@ -18,6 +18,7 @@ from jinja2 import Template
 
 from .overlay import save_overlay_png
 from .schema import ImageAnalysisResult
+from .tubes import tube_views, view_tube_id
 
 
 # --------------------------------------------------------------------------- #
@@ -184,7 +185,12 @@ def tubes_dataframe(result: ImageAnalysisResult) -> pd.DataFrame:
 
 
 def summary_row(result: ImageAnalysisResult) -> dict:
-    """One-row-per-image summary used by batch aggregation."""
+    """Image-level summary: one row for everything in the image.
+
+    With several sieve tubes the tube columns describe the first one and the
+    plate and pore columns pool all of them; :func:`summary_rows` gives one row
+    per tube instead, which is what batch aggregation uses.
+    """
     s = result.image_stats
     total_plate_area = sum(pl.area_um2 for pl in result.plates)
     porosity = (s.total_pore_area_um2 / total_plate_area) if total_plate_area > 0 else 0.0
@@ -213,6 +219,26 @@ def summary_row(result: ImageAnalysisResult) -> dict:
     }
 
 
+def summary_rows(result: ImageAnalysisResult, *, with_tube_id: bool | None = None) -> list[dict]:
+    """One summary row per sieve tube (a single row for a single-tube image).
+
+    Rows carry a ``tube_id`` after ``image`` when the image holds several
+    tubes, or always with ``with_tube_id=True`` (a batch that mixes both kinds
+    of image); ``n_tubes`` and ``n_plates`` stay the counts for the whole image.
+    """
+    views = tube_views(result)
+    if with_tube_id is None:
+        with_tube_id = len(views) > 1
+    rows = []
+    for v in views:
+        row = summary_row(v)
+        row["n_tubes"], row["n_plates"] = len(result.tubes), len(result.plates)
+        if with_tube_id:
+            row = {"image": row.pop("image"), "tube_id": view_tube_id(v), **row}
+        rows.append(row)
+    return rows
+
+
 # --------------------------------------------------------------------------- #
 # File exports
 # --------------------------------------------------------------------------- #
@@ -233,7 +259,7 @@ def export_excel(result: ImageAnalysisResult, path: str | Path) -> Path:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with pd.ExcelWriter(path, engine="openpyxl") as xl:
-        pd.DataFrame([summary_row(result)]).to_excel(xl, sheet_name="summary", index=False)
+        pd.DataFrame(summary_rows(result)).to_excel(xl, sheet_name="summary", index=False)
         tubes_dataframe(result).to_excel(xl, sheet_name="tubes", index=False)
         plates_dataframe(result).to_excel(xl, sheet_name="plates", index=False)
         pores_dataframe(result).to_excel(xl, sheet_name="pores", index=False)
@@ -255,6 +281,24 @@ _IMG_COLS = ["ImageID", "Tube Area (µm²)", "Plate Area (µm²)", "Number of Po
              "Plate Angle (°)", "Tilt Corrected Plate Area (µm²)", "Tilt Corrected k (µm²)",
              "Tilt Corrected k without entrance term (µm²)", "Tilt Correction Basis"]
 _PORE_COLS = ["Pore Label", "Pore Area (µm²)"]
+#: Added after ImageID only when an exported image holds more than one sieve
+#: tube, so the layout of single-tube exports is exactly what it has been.
+TUBE_COL = "Sieve Tube"
+
+
+def _img_cols(several: bool) -> list[str]:
+    return [_IMG_COLS[0], TUBE_COL] + _IMG_COLS[1:] if several else list(_IMG_COLS)
+
+
+def _tube_summaries(result: ImageAnalysisResult) -> list[tuple[ImageAnalysisResult, dict]]:
+    """``(view, summary)`` per sieve tube; the summary names its tube."""
+    out = []
+    for v in tube_views(result):
+        row = _image_summary(v)
+        tid = view_tube_id(v)
+        row[TUBE_COL] = "" if tid is None else tid
+        out.append((v, row))
+    return out
 
 
 def image_id(result: ImageAnalysisResult) -> str:
@@ -263,6 +307,11 @@ def image_id(result: ImageAnalysisResult) -> str:
 
 
 def _image_summary(result: ImageAnalysisResult) -> dict:
+    """The summary figures of one sieve tube (a view from :func:`tube_views`).
+
+    k is a property of one tube, so the sums below are only meaningful within
+    a view; callers go through :func:`_tube_summaries`.
+    """
     s = result.image_stats
     tube_area = result.tubes[0].area_um2 if result.tubes else 0.0
     plate_area = sum(pl.area_um2 for pl in result.plates)
@@ -308,27 +357,41 @@ def _share(result, i: int):
 
 
 def project_summary_df(results) -> pd.DataFrame:
-    """One row per image with the image-level metrics (the 'Summary' sheet)."""
-    return pd.DataFrame([_image_summary(r) for r in results], columns=_IMG_COLS)
+    """The 'Summary' sheet: one row per sieve tube, which is one row per image
+    unless an image holds several tubes (then a 'Sieve Tube' column says which)."""
+    per_image = [_tube_summaries(r) for r in results]
+    several = any(len(rows) > 1 for rows in per_image)
+    return pd.DataFrame([row for rows in per_image for _v, row in rows],
+                        columns=_img_cols(several))
 
 
 def image_sheet_df(result: ImageAnalysisResult) -> pd.DataFrame:
-    """Single-image sheet: image-level metrics on the first row, then one row per
-    pore with its label and area in the last two columns."""
-    summary = _image_summary(result)
-    pores = [p for p in result.pores if not p.excluded]
+    """Single-image sheet: the metrics on the first row, then one row per pore
+    with its label and area in the last two columns.
+
+    An image with several sieve tubes gets one such block per tube, one under
+    the other, with a 'Sieve Tube' column that is filled on every row.
+    """
+    summaries = _tube_summaries(result)
+    several = len(summaries) > 1
+    cols = _img_cols(several)
     rows = []
-    for i, p in enumerate(pores):
-        row = {c: (summary[c] if i == 0 else "") for c in _IMG_COLS}
-        row["Pore Label"] = p.id
-        row["Pore Area (µm²)"] = round(p.area_um2, 4)
-        rows.append(row)
-    if not rows:                       # no pores: still emit the summary row
-        row = dict(summary)
-        row["Pore Label"] = ""
-        row["Pore Area (µm²)"] = ""
-        rows.append(row)
-    return pd.DataFrame(rows, columns=_IMG_COLS + _PORE_COLS)
+    for view, summary in summaries:
+        pores = [p for p in view.pores if not p.excluded]
+        for i, p in enumerate(pores):
+            row = {c: (summary[c] if i == 0 else "") for c in cols}
+            row["Pore Label"] = p.id
+            row["Pore Area (µm²)"] = round(p.area_um2, 4)
+            rows.append(row)
+        if not pores:                      # no pores: still emit the summary row
+            row = {c: summary[c] for c in cols}
+            row["Pore Label"] = ""
+            row["Pore Area (µm²)"] = ""
+            rows.append(row)
+        if several:
+            for row in rows[-max(1, len(pores)):]:
+                row[TUBE_COL] = summary[TUBE_COL]
+    return pd.DataFrame(rows, columns=cols + _PORE_COLS)
 
 
 def _sanitize_sheet_name(name: str, used: set) -> str:
@@ -433,15 +496,17 @@ def export_single_image_pdf(result: ImageAnalysisResult, path: str | Path,
         pdf.ln(1)
         pdf.image(str(overlay_png), w=180)
     pdf.ln(3)
-    pdf.set_font("Helvetica", "B", 11)
-    pdf.cell(0, 7, "Summary", ln=1)
-    pdf.set_font("Helvetica", "", 9)
-    s = _image_summary(result)
-    for k in _IMG_COLS:
-        pdf.cell(70, 6, _pdf_text(k), border=1)
-        pdf.cell(55, 6, _pdf_text(s[k]), border=1)
-        pdf.ln(6)
-    pdf.ln(3)
+    summaries = _tube_summaries(result)
+    for _view, s in summaries:
+        pdf.set_font("Helvetica", "B", 11)
+        title = "Summary" if len(summaries) == 1 else f"Summary: sieve tube {s[TUBE_COL]}"
+        pdf.cell(0, 7, _pdf_text(title), ln=1)
+        pdf.set_font("Helvetica", "", 9)
+        for k in _IMG_COLS:
+            pdf.cell(70, 6, _pdf_text(k), border=1)
+            pdf.cell(55, 6, _pdf_text(s[k]), border=1)
+            pdf.ln(6)
+        pdf.ln(3)
     pdf.set_font("Helvetica", "B", 11)
     pdf.cell(0, 7, "Pores", ln=1)
     pdf.set_font("Helvetica", "B", 8)
@@ -477,13 +542,18 @@ def export_project_pdf(results, path: str | Path) -> Path:
 
     header()
     for r in results:
-        if pdf.get_y() > 185:
-            pdf.add_page()
-            header()
-        s = _image_summary(r)
-        row = [s[k] for k in headers]
-        row[0] = str(row[0])[:40]           # keep the ImageID within its cell
-        _pdf_row(pdf, row, widths)
+        summaries = _tube_summaries(r)
+        for _view, s in summaries:
+            if pdf.get_y() > 185:
+                pdf.add_page()
+                header()
+            row = [s[k] for k in headers]
+            name = str(row[0])
+            if len(summaries) > 1:          # say which tube, inside the ImageID cell
+                tag = f" [tube {s[TUBE_COL]}]"
+                name = name[:40 - len(tag)] + tag
+            row[0] = name[:40]              # keep the ImageID within its cell
+            _pdf_row(pdf, row, widths)
     pdf.output(str(path))
     return path
 
@@ -583,7 +653,12 @@ def export_all(result: ImageAnalysisResult, base_image, out_dir: str | Path,
 # Batch aggregation
 # --------------------------------------------------------------------------- #
 def aggregate_batch(results: Iterable[ImageAnalysisResult]) -> pd.DataFrame:
-    return pd.DataFrame([summary_row(r) for r in results])
+    """One row per sieve tube: one per image unless an image holds several, in
+    which case a ``tube_id`` column appears after ``image`` for every row."""
+    results = list(results)
+    several = any(len(tube_views(r)) > 1 for r in results)
+    return pd.DataFrame([row for r in results
+                         for row in summary_rows(r, with_tube_id=several)])
 
 
 def export_batch(results: list[ImageAnalysisResult], out_dir: str | Path) -> dict[str, Path]:

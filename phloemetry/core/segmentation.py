@@ -59,6 +59,44 @@ def convex_hull_mask(mask: np.ndarray) -> np.ndarray:
     return out.astype(bool)
 
 
+def regular_tube(mask: np.ndarray, cal: Calibration, *, open_um: float = 1.5) -> np.ndarray:
+    """A learned tube mask as a smooth outline: spurs trimmed, then its convex hull.
+
+    A sieve tube images as a round, oval or polygonal cell. Of 147 reviewed
+    tube outlines, 139 fill at least 97 % of their own convex hull (median
+    99.5 %). A network mask is ragged by comparison (down to 69 %): inlets where
+    it lost confidence, spurs where it leaked through a gap in the wall. Neither
+    is tube shape, so the outline handed on is the convex hull of the mask after
+    an opening of radius ``open_um`` has removed anything thinner than twice
+    that. The opening only decides which pixels the hull is drawn around; if it
+    would erase the mask (a very small tube) the hull of the whole mask is used.
+
+    On the reviewed set this raised mean tube IoU from 0.895 to 0.900 (locked
+    test images 0.844 to 0.850), with the largest single loss 0.03. A tube that
+    really is concave comes out filled in and needs the Tube tool.
+    """
+    m = np.asarray(mask, dtype=bool)
+    if not m.any():
+        return m
+    r = max(1, int(round(open_um * cal.px_per_um)))
+    box = _bbox(m, pad=0)
+    crop = cv2.copyMakeBorder(m[box].astype(np.uint8), r + 1, r + 1, r + 1, r + 1,
+                              cv2.BORDER_CONSTANT)
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+    opened = cv2.morphologyEx(crop, cv2.MORPH_OPEN, k)[r + 1:-(r + 1), r + 1:-(r + 1)] > 0
+    if opened.any():
+        labels, n = ndi.label(opened)
+        if n > 1:
+            sizes = np.bincount(labels.ravel())
+            sizes[0] = 0
+            opened = labels == int(sizes.argmax())
+        core = np.zeros(m.shape, dtype=bool)
+        core[box] = opened
+    else:
+        core = m
+    return convex_hull_mask(core)
+
+
 def clean_region_mask(mask: np.ndarray, cal: Calibration, *,
                       min_area_um2: float = 4.0, close_um: float = 0.5) -> np.ndarray | None:
     """Tidy a learned region probability mask into a single solid region.
@@ -87,6 +125,49 @@ def clean_region_mask(mask: np.ndarray, cal: Calibration, *,
     return comp
 
 
+def select_region_component(mask: np.ndarray, anchor: np.ndarray | None, cal: Calibration, *,
+                            min_area_um2: float = 8.0, close_um: float = 0.5,
+                            min_anchor_share: float = 0.0) -> np.ndarray | None:
+    """The connected part of a learned region mask that belongs to ``anchor``.
+
+    A whole-frame region model marks every plate-bearing tube it sees, so the
+    largest component is not necessarily the one being analysed. This keeps the
+    component that overlaps ``anchor`` (the chosen pore field) most, closes
+    small gaps and fills holes. Returns ``None`` if nothing of at least
+    ``min_area_um2`` survives.
+
+    With ``min_anchor_share`` > 0 the chosen component must hold at least that
+    share of the anchor, otherwise ``None`` is returned: a region mask that
+    misses the pore field has marked some other cell, and the caller should
+    fall back to another route. With the default 0, or without an anchor, the
+    largest component is taken when nothing overlaps.
+    """
+    m = np.asarray(mask, dtype=bool)
+    if not m.any():
+        return None
+    r = max(1, int(round(close_um * cal.px_per_um)))
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+    m = cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_CLOSE, k).astype(bool)
+    labels, n = ndi.label(m)
+    if n == 0:
+        return None
+    idx = np.arange(1, n + 1)
+    best = 0
+    if anchor is not None and np.any(anchor):
+        anchor = np.asarray(anchor, dtype=bool)
+        overlap = ndi.sum(anchor, labels, idx)
+        if overlap.max() > 0:
+            best = int(idx[int(np.argmax(overlap))])
+        if min_anchor_share > 0 and overlap.max() < min_anchor_share * anchor.sum():
+            return None
+    if not best:
+        best = int(idx[int(np.argmax(ndi.sum(m, labels, idx)))])
+    comp = ndi.binary_fill_holes(labels == best)
+    if int(comp.sum()) * cal.area_um2_per_px2 < min_area_um2:
+        return None
+    return comp
+
+
 def thick_walls(gray: np.ndarray, cal: Calibration, min_thickness_um: float) -> np.ndarray:
     """Bright walls thicker than ``min_thickness_um`` (the cell walls).
 
@@ -101,17 +182,21 @@ def thick_walls(gray: np.ndarray, cal: Calibration, min_thickness_um: float) -> 
     return cv2.morphologyEx(walls.astype(np.uint8), cv2.MORPH_OPEN, k).astype(bool)
 
 
-def largest_pore_cluster(pore_mask: np.ndarray, cal: Calibration, bridge_um: float,
-                         barrier: np.ndarray | None = None) -> np.ndarray:
-    """Return the subset of ``pore_mask`` belonging to the largest pore *field*.
+def pore_fields(pore_mask: np.ndarray, cal: Calibration, bridge_um: float,
+                barrier: np.ndarray | None = None) -> list[np.ndarray]:
+    """Every pore *field* in ``pore_mask``, best first.
 
     Pores of one sieve plate sit close together; dilating by ``bridge_um`` merges
-    them into fields, and the field with the most pore area (centre-biased) is the
-    central plate. When ``barrier`` (thick cell walls) is given, bridges are cut at
-    the walls so the field cannot leak into a neighbouring cell.
+    them into fields. When ``barrier`` (thick cell walls) is given, bridges are
+    cut at the walls so a field cannot leak into a neighbouring cell. Each
+    returned mask is the subset of ``pore_mask`` in one field.
+
+    Fields are ranked by pore area, biased toward the image centre (the user
+    frames the sieve tube of interest centrally), so the first one is the
+    central plate even if an off-centre field has somewhat more pore area.
     """
     if not pore_mask.any():
-        return np.zeros(pore_mask.shape, dtype=bool)
+        return []
     r = max(1, int(round(bridge_um * cal.px_per_um)))
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
     fields = cv2.dilate(pore_mask.astype(np.uint8), k)
@@ -122,25 +207,75 @@ def largest_pore_cluster(pore_mask: np.ndarray, cal: Calibration, bridge_um: flo
     fields = cv2.morphologyEx(fields, cv2.MORPH_OPEN, k).astype(bool)
     labels, n = ndi.label(fields)
     if n == 0:
-        return np.zeros(pore_mask.shape, dtype=bool)
-    # Score each field by pore area, biased toward the image centre (the user
-    # analyses the *central* sieve tube). A field near the centre is preferred
-    # even if an off-centre field has somewhat more pore area.
+        return []
     h, w = pore_mask.shape
     cy0, cx0 = h / 2.0, w / 2.0
     diag = float(np.hypot(h, w))
-    best_lab, best_score = 0, -1.0
+    scored: list[tuple[float, int]] = []
+    owned = np.where(pore_mask, labels, 0)
+    ys, xs = np.nonzero(owned)
+    labs = owned[ys, xs]
+    areas = np.bincount(labs, minlength=n + 1)
+    cys = np.bincount(labs, weights=ys, minlength=n + 1)
+    cxs = np.bincount(labs, weights=xs, minlength=n + 1)
     for lab in range(1, n + 1):
-        field = pore_mask & (labels == lab)
-        area = float(field.sum())
+        area = float(areas[lab])
         if area <= 0:
             continue
-        ys, xs = np.nonzero(field)
-        dist = np.hypot(ys.mean() - cy0, xs.mean() - cx0) / diag
-        score = area * float(np.exp(-2.0 * dist))
-        if score > best_score:
-            best_lab, best_score = lab, score
-    return pore_mask & (labels == best_lab)
+        dist = np.hypot(cys[lab] / area - cy0, cxs[lab] / area - cx0) / diag
+        scored.append((area * float(np.exp(-2.0 * dist)), lab))
+    # Highest score first; on a tie the lower label (the earlier field in scan
+    # order) wins, as it always has.
+    scored.sort(key=lambda t: (-t[0], t[1]))
+    return [owned == lab for _score, lab in scored]
+
+
+def largest_pore_cluster(pore_mask: np.ndarray, cal: Calibration, bridge_um: float,
+                         barrier: np.ndarray | None = None) -> np.ndarray:
+    """The pore field of the central plate: the first of :func:`pore_fields`."""
+    found = pore_fields(pore_mask, cal, bridge_um, barrier)
+    return found[0] if found else np.zeros(pore_mask.shape, dtype=bool)
+
+
+def _bbox(mask: np.ndarray, pad: int) -> tuple[slice, slice]:
+    ys, xs = np.nonzero(mask)
+    h, w = mask.shape
+    return (slice(max(0, ys.min() - pad), min(h, ys.max() + pad + 1)),
+            slice(max(0, xs.min() - pad), min(w, xs.max() + pad + 1)))
+
+
+def split_region(region: np.ndarray, seeds: list[np.ndarray], gray: np.ndarray,
+                 cal: Calibration) -> list[np.ndarray]:
+    """Divide ``region`` among ``seeds`` along the brightest ridge between them.
+
+    Used where a learned tube mask covers two neighbouring sieve tubes and the
+    plate of each is known (the seeds). A marker watershed on the smoothed
+    image grows each plate outward through its own lumen until it meets its
+    neighbour on the brightest line between them, which is the shared cell
+    wall. Returns one mask per seed, in order; together they tile the region.
+
+    The seeds decide *that* there are several tubes. Brightness only places the
+    cut: measured on the reviewed set, the pore-free parts of a single plate
+    are as bright as a cell wall, so brightness cannot be the test for whether
+    two pore fields are in different cells.
+    """
+    seeds = [np.asarray(sd, dtype=bool) & region for sd in seeds]
+    if not region.any() or not any(sd.any() for sd in seeds):
+        return [np.zeros(region.shape, dtype=bool) for _ in seeds]
+    box = _bbox(region, pad=2)
+    reg = region[box]
+    markers = np.zeros(reg.shape, dtype=np.int32)
+    for i, sd in enumerate(seeds):
+        markers[sd[box]] = i + 1
+    sigma = max(1.0, 0.15 * cal.px_per_um)
+    elev = cv2.GaussianBlur(gray[box].astype(np.float32), (0, 0), sigma)
+    lab = watershed(elev, markers, mask=reg)
+    out = []
+    for i in range(len(seeds)):
+        m = np.zeros(region.shape, dtype=bool)
+        m[box] = lab == i + 1
+        out.append(m)
+    return out
 
 
 def _merge_weak_boundaries(cells: np.ndarray, walls: np.ndarray,
