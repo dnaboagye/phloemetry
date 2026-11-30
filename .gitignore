@@ -59,6 +59,9 @@ packaging/icons/icon_1024.png
 /Plate Reconstruction/
 /training_runs/
 
+# Internal assessment report: results on unpublished images, kept on disk only
+/docs/DETECTION_ASSESSMENT.md
+
 # Third-party skill package kept out of the repo
 /UI-UX Skill/
 /.claude/skills/

@@ -14,8 +14,8 @@ Sources, in order; an image whose stem was already taken is skipped:
   was drawn by hand, and the globs filter on the image stem.
 
 The split is stratified by ``group`` (the source label) into train, validation
-and a **test** list that training never reads. docs/DETECTION_ASSESSMENT.md
-explains why the test list exists.
+and a **test** list that training never reads, so that a model can be scored
+on images that neither training nor model selection has seen.
 
 Example (the set v3.1 was trained on):
 

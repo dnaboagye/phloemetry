@@ -171,7 +171,7 @@ field is 92 px, which is 3.3 µm at the training scale, and it was trained on
 3.3 µm window a pixel in the open lumen cannot be told from one in the next
 cell, and the tube channel that resulted follows the pore field: its median IoU
 with the reviewed tube is 0.68 on its own training images. More labelled images
-do not change that. The measurements are in `docs/DETECTION_ASSESSMENT.md`.
+do not change that.
 
 v3.1 is a separate network for the regions only (`ml.unet.ContextUNet`: four
 downsampling levels, a dilated bottleneck, 16 base channels, 6.3 MB as ONNX).

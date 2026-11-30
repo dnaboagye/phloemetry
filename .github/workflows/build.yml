@@ -39,36 +39,111 @@ jobs:
           QT_QPA_PLATFORM: offscreen   # headless Qt
         run: pytest -q -W ignore::DeprecationWarning
 
+  # Branch and pull-request builds: unsigned, kept as a workflow artifact.
+  # Tags and manual runs go through release-windows below instead.
   build-windows:
+    if: ${{ !(startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch') }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/build-windows
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-          cache: pip
-      - name: Install
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[gui,ml]" pyinstaller
-      - name: Build .exe
-        run: pyinstaller packaging/phloemetry.spec --noconfirm
-      - name: Verify bundled model + exe
-        shell: pwsh
-        run: |
-          $exe = "dist/Phloemetry/Phloemetry.exe"
-          if (-not (Test-Path $exe)) { throw "missing $exe" }
-          $model = Get-ChildItem -Recurse -Path dist/Phloemetry -Filter model.onnx |
-                   Select-Object -First 1
-          if (-not $model) { throw "built-in model was not bundled" }
-          Write-Host "OK: $exe ; model at $($model.FullName)"
       - name: Zip one-folder build
         shell: pwsh
         run: Compress-Archive -Path dist/Phloemetry/* -DestinationPath Phloemetry-windows-x64.zip
-      # Workflow artifacts are a convenience for branch builds. On a tag the
-      # Release assets are the deliverable (and live in different storage), so
-      # skip the upload there, and never let it fail the job: artifact storage is
-      # a fixed quota, and a full quota must not block publishing a release.
+      # Never let the upload fail the job: artifact storage is a fixed quota.
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: Phloemetry-windows-x64
+          path: Phloemetry-windows-x64.zip
+
+  # Tag pushes and manual runs: the same build, signed with Azure Artifact
+  # Signing before it is zipped. The job runs in the "release" environment, so
+  # the token GitHub issues for Azure has one fixed subject whatever the tag is
+  # (Azure cannot match tags by pattern), and the environment's own rules decide
+  # which branches and tags may sign. Setup is in docs/SIGNING.md.
+  #
+  # Until the environment has AZURE_SIGNING_ACCOUNT set, the signing steps are
+  # skipped and the build is unsigned, with a warning. Once it is set, a failed
+  # signature fails the job: a release never falls back to an unsigned file.
+  release-windows:
+    if: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' }}
+    runs-on: windows-latest
+    environment: release
+    permissions:
+      contents: write             # create the release and attach the zip
+      id-token: write             # sign in to Azure without a stored password
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/build-windows
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Note that signing is not configured
+        if: ${{ vars.AZURE_SIGNING_ACCOUNT == '' }}
+        shell: pwsh
+        run: Write-Host "::warning::Windows signing is not configured (docs/SIGNING.md). This build is unsigned."
+
+      # Prints the subject of the token Azure will be shown. The federated
+      # credential in Azure must carry exactly this text, so copy it from here.
+      - name: Show the sign-in subject
+        if: ${{ vars.AZURE_SIGNING_ACCOUNT != '' }}
+        shell: pwsh
+        run: |
+          $reply = Invoke-RestMethod -Headers @{ Authorization = "bearer $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN" } `
+            -Uri "$($env:ACTIONS_ID_TOKEN_REQUEST_URL)&audience=api://AzureADTokenExchange"
+          $part = $reply.value.Split('.')[1].Replace('-', '+').Replace('_', '/')
+          switch ($part.Length % 4) { 2 { $part += '==' } 3 { $part += '=' } }
+          $claims = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($part)) | ConvertFrom-Json
+          Write-Host "Subject for the Azure federated credential: $($claims.sub)"
+      - name: Azure login
+        if: ${{ vars.AZURE_SIGNING_ACCOUNT != '' }}
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign Phloemetry.exe
+        if: ${{ vars.AZURE_SIGNING_ACCOUNT != '' }}
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
+          files: ${{ github.workspace }}\dist\Phloemetry\Phloemetry.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          # Use the Azure CLI session from the login step and nothing else.
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+      - name: Verify the signature
+        if: ${{ vars.AZURE_SIGNING_ACCOUNT != '' }}
+        shell: pwsh
+        run: |
+          $sig = Get-AuthenticodeSignature -FilePath dist/Phloemetry/Phloemetry.exe
+          Write-Host "Status:    $($sig.Status)"
+          Write-Host "Signer:    $($sig.SignerCertificate.Subject)"
+          Write-Host "Timestamp: $($sig.TimeStamperCertificate.Subject)"
+          if ($sig.Status -ne 'Valid') { throw "Phloemetry.exe is not validly signed: $($sig.StatusMessage)" }
+          if (-not $sig.TimeStamperCertificate) { throw "The signature has no timestamp." }
+
+      - name: Zip one-folder build
+        shell: pwsh
+        run: Compress-Archive -Path dist/Phloemetry/* -DestinationPath Phloemetry-windows-x64.zip
+      # A manual run keeps the zip as a workflow artifact, to try signing
+      # without publishing anything. On a tag the release asset is the
+      # deliverable, so the upload is skipped there.
       - uses: actions/upload-artifact@v4
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         continue-on-error: true
@@ -122,7 +197,8 @@ jobs:
           ln -s /Applications /tmp/dmgstage/Applications
           hdiutil create -volname "Phloemetry" -srcfolder /tmp/dmgstage -ov \
             -format UDZO "$NAME.dmg"
-      # See the note in build-windows: skipped on tags, never fatal otherwise.
+      # Skipped on tags, where the release asset is the deliverable, and never
+      # fatal otherwise: artifact storage is a fixed quota.
       - uses: actions/upload-artifact@v4
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         continue-on-error: true

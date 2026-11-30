@@ -98,10 +98,10 @@ Public Trust, and a certificate profile of type Public Trust on that account.
 2. On a Windows machine install the Windows SDK (for `signtool.exe`), the
    .NET 8 runtime, the Azure CLI, and the Artifact Signing client (NuGet
    package `Microsoft.ArtifactSigning.Client`), which contains the signing
-   Dlib for x64. Microsoft renamed the service in January 2026 and file and
-   package names have been moving with it, so take the exact Dlib file name
-   and the minimum `signtool` version from Microsoft's "signing integrations"
-   page for Artifact Signing.
+   Dlib, `x64\Azure.CodeSigning.Dlib.dll` in its bin folder. Microsoft renamed
+   the service in January 2026 and names have been moving with it, so check
+   the Dlib path and the minimum `signtool` version on Microsoft's "signing
+   integrations" page for Artifact Signing before the first run.
 3. Write a metadata file, `signing.json`. It holds names only, no secret:
 
    ```json
@@ -117,7 +117,7 @@ Public Trust, and a certificate profile of type Public Trust on that account.
    ```powershell
    az login
    signtool sign /v /fd SHA256 /tr "http://timestamp.acs.microsoft.com" /td SHA256 `
-     /dlib "<path-to-the-x64-Dlib.dll>" /dmdf signing.json `
+     /dlib "<client-bin-folder>\x64\Azure.CodeSigning.Dlib.dll" /dmdf signing.json `
      dist\Phloemetry\Phloemetry.exe
    ```
 
@@ -130,13 +130,83 @@ Public Trust, and a certificate profile of type Public Trust on that account.
    The file's Properties > Digital Signatures tab should show your validated
    name and a timestamp.
 
-In the build workflow the same thing is two steps between "Build .exe" and
-"Zip one-folder build": `azure/login` with a federated credential (no stored
-password), then `azure/artifact-signing-action` given the endpoint, the
-account name, the certificate profile name, the folder `dist/Phloemetry`
-filtered to `exe`, SHA-256 as file digest, and the timestamp server
-`http://timestamp.acs.microsoft.com` with a SHA-256 digest. The action's README
-has the exact input names. It runs on Windows runners only.
+#### Signing in the build workflow
+
+`.github/workflows/build.yml` signs `Phloemetry.exe` in the job
+`release-windows`, which runs on a tag push and on a manual run ("Run
+workflow"). Branch and pull-request builds stay unsigned. The job signs in to
+Azure with a short-lived token that GitHub issues for the run (OpenID Connect),
+so no password or key is stored anywhere.
+
+The job runs in a GitHub environment named `release`. Azure matches the token
+by its subject and cannot match tags by pattern, so a credential tied to a tag
+would have to be remade for every release. A job in an environment always
+presents the same subject, whatever the tag.
+
+Until the environment has the variable `AZURE_SIGNING_ACCOUNT`, the signing
+steps are skipped and the build is unsigned, with a warning on the run. Once it
+is set, a signing failure fails the job, so a release never falls back to an
+unsigned file.
+
+One-time setup, after the workflow is on `main` (a manual run needs the
+workflow on the default branch):
+
+1. Azure, Microsoft Entra ID > App registrations > New registration. Any name,
+   for example `phloemetry-github-signing`. Note its Application (client) ID
+   and Directory (tenant) ID. Do not create a client secret.
+2. Azure, on the certificate profile: Access control (IAM) > Add role
+   assignment > "Artifact Signing Certificate Profile Signer", assigned to
+   that app registration. The picker lists only users at first, so search for
+   the app by name.
+3. GitHub, repository Settings > Environments > New environment, named
+   `release`. Under "Deployment branches and tags" choose "Selected branches
+   and tags" and add the branch `main` and the tag pattern `v*`, so no other
+   branch can sign. A required reviewer can be added here if each signing
+   should wait for your approval.
+4. In that environment add three secrets and three variables:
+
+   | Kind | Name | Value |
+   | --- | --- | --- |
+   | secret | `AZURE_CLIENT_ID` | the app registration's client ID |
+   | secret | `AZURE_TENANT_ID` | the tenant ID |
+   | secret | `AZURE_SUBSCRIPTION_ID` | the subscription that holds the signing account |
+   | variable | `AZURE_SIGNING_ENDPOINT` | the endpoint of the account's region, for example `https://eus.codesigning.azure.net` |
+   | variable | `AZURE_SIGNING_ACCOUNT` | the Artifact Signing account name |
+   | variable | `AZURE_SIGNING_PROFILE` | the certificate profile name |
+
+5. GitHub, Actions > build > Run workflow, on `main`. This first run fails at
+   "Azure login", which is expected. Open the step "Show the sign-in subject"
+   in the `release-windows` job and copy the subject it prints. GitHub's
+   documentation says repositories created after 15 July 2026 get a subject
+   that carries the numeric owner and repository IDs, and this repository was
+   created after that date, so copy the printed text and do not type the
+   subject from memory.
+6. Azure, add a federated credential to the app registration with that
+   subject:
+
+   ```bash
+   az ad app federated-credential create --id <client-id> --parameters '{
+     "name": "phloemetry-release",
+     "issuer": "https://token.actions.githubusercontent.com",
+     "subject": "<subject copied from the run>",
+     "audiences": ["api://AzureADTokenExchange"]
+   }'
+   ```
+
+   The portal does the same under Certificates & secrets > Federated
+   credentials > Add credential (scenario "GitHub Actions deploying Azure
+   resources", entity type Environment, name `release`). Compare the subject
+   the portal builds with the copied one and edit it if they differ. Azure
+   accepts a wrong subject without complaint and the mismatch shows only as
+   a failed login.
+7. Run the workflow again. "Verify the signature" should print `Valid`, your
+   validated name and a timestamp. The signed zip is attached to the run as
+   the artifact `Phloemetry-windows-x64`; unzip it and check Properties >
+   Digital Signatures on `Phloemetry.exe`.
+
+After that, every tag push publishes a signed Windows zip. The macOS disk
+images the workflow attaches on a tag are still unsigned; replace them with the
+locally signed ones as described under "After signing".
 
 If `signtool` answers "Access is denied" with an active profile, check that the
 role in step 1 is on the certificate profile for the identity actually signed

@@ -307,8 +307,7 @@ What a model does with its channels is declared in its card, not in code:
 | `Desmond_unet_v3.1` | 2 channels, plate and tube, whole frame at 0.12 µm/px (test tube IoU 0.837 mean, 0.900 median on 30 held-out images; 105 / 12 / 30 of 147) | none | hidden; serves v3 |
 
 Through the full pipeline on those 30 test images, v3's tube IoU is 0.844 mean
-and 0.900 median, against 0.776 and 0.816 for v2
-([DETECTION_ASSESSMENT.md](DETECTION_ASSESSMENT.md)).
+and 0.900 median, against 0.776 and 0.816 for v2.
 
 ## 7. Pore segmentation internals (`core/pores.py`)
 

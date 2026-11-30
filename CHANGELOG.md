@@ -13,7 +13,7 @@
   model selection, run through the full pipeline, tube IoU went from 0.776 mean
   / 0.816 median (v2) to 0.844 / 0.900 (v3), tubes at IoU 0.9 or above from 5
   to 15, and tubes within 10 % of the reviewed area from 23 % to 63 %. v2 and
-  v1 are unchanged and still selectable. See `docs/DETECTION_ASSESSMENT.md`.
+  v1 are unchanged and still selectable.
 - **Model profile key `tube`.** `"learned"` takes the region model's tube
   channel as the tube, keeping the connected part that holds at least half of
   the chosen pore field; if no part does, the tube is built from the pore field
@@ -91,6 +91,13 @@
   above the mean over the 147 is 0.900. v1, v2 and classical detection are
   unchanged.
 
+- **The build workflow signs the Windows executable.** On a tag push or a
+  manual run, `Phloemetry.exe` is signed with Azure Artifact Signing before it
+  is zipped, once the repository's `release` environment is configured
+  (`docs/SIGNING.md`). Branch and pull-request builds are unsigned, as is every
+  build until the environment is configured. The macOS disk images are still
+  signed by hand.
+
 ### Known limits
 - **The update check needs public releases.** The app asks GitHub without
   signing in, so it only sees releases of a repository anyone can read (see
@@ -102,7 +109,7 @@
 - Two adjacent tubes that the region model covers with one tube region and one
   plate region stay merged (`S-G C_068`, IoU 0.58). Brightness cannot separate
   them: on the reviewed set the pore-free parts of a single plate are as bright
-  as a cell wall (`docs/DETECTION_ASSESSMENT.md` section 9).
+  as a cell wall.
 - Tubes cut by the image border are not reported as further tubes, and
   every-tube detection does nothing in classical mode.
 - The 5 µm² pore-area threshold for wall-cell tubes was set on the same 147
