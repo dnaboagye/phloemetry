@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.3.4
+
+### Changed
+- **Desmond_unet_v2 and v3 no longer cut large or elongated pores in two.** The
+  model route seeded one marker per maximum of the pore probability, spaced by
+  a radius estimate that came out at about half the real pore radius. The
+  probability is flat inside a pore, so a pore with room for two seeds got two
+  and was cut straight across. v2 and v3 now cut a blob of the pore mask only
+  where it pinches to less than half the width of the narrower part
+  (`pores.split_at_waists`), and fill pinholes left by bright specks first. On
+  76 hand-reviewed images (9,532 pores) the pores cut in two went from 509
+  (5.3 %) to 105 (1.1 %), with false merges going from 8 to 11. On the 30
+  locked test images they went from 119 to 29, false merges from 29 to 30.
+  Images whose pore count was off by more than 10 % went from 22 to 9 of the
+  76. Pore counts and mean pore areas from v2 and v3 will differ from 0.3.3 on
+  plates with large or elongated pores. Details in `docs/ALGORITHMS.md` §7.6b.
+- **Model profile key `pore_split`** (`"seeds"` or `"waist"`). Desmond_unet_v1
+  and models without a card keep `"seeds"`, the 0.2.0 rule, so v1 results do
+  not change. `PoreParams.split_rule` overrides the profile and
+  `PoreParams.waist_ratio` (default 0.5) sets how deep a waist must be.
+- The tooltip of "Split threshold" in the Analysis tab now says that it applies
+  to classical detection only. It never affected model runs.
+
 ## 0.3.3
 
 ### Added

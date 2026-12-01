@@ -20,7 +20,8 @@
   "profile": {
     "regions": "Desmond_unet_v3.1",
     "plate": "pore_hull",
-    "tube": "learned"
+    "tube": "learned",
+    "pore_split": "waist"
   },
-  "profile_note": "regions: the bundled whole-frame model whose tube channel is the sieve tube. tube: 'learned' takes that channel as it is, keeping the part that holds the chosen pore field. plate: the convex hull of the detected pores clipped to the tube, as in v2."
+  "profile_note": "regions: the bundled whole-frame model whose tube channel is the sieve tube. tube: 'learned' takes that channel as it is, keeping the part that holds the chosen pore field. plate: the convex hull of the detected pores clipped to the tube, as in v2. pore_split: 'waist', as in v2."
 }

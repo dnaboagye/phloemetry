@@ -500,7 +500,7 @@ def test_v3_bundle_takes_its_tube_from_the_whole_frame_region_model():
     from phloemetry.paths import bundled_model_path, model_card
     v2, v3 = bundled_model_path("Desmond_unet_v2"), bundled_model_path("Desmond_unet_v3")
     assert model_profile(v3) == {"regions": "Desmond_unet_v3.1", "plate": "pore_hull",
-                                 "tube": "learned"}
+                                 "tube": "learned", "pore_split": "waist"}
     assert model_profile(v2)["tube"] == "wall_or_hull"
     region = region_model_for(v3)
     assert region.endswith("Desmond_unet_v3.1/model.onnx")
@@ -512,3 +512,111 @@ def test_v3_bundle_takes_its_tube_from_the_whole_frame_region_model():
     # Same pore weights as v1, so pore detection is unchanged by the bundle.
     v1 = bundled_model_path("Desmond_unet_v1")
     assert open(v1, "rb").read() == open(v3, "rb").read()
+
+
+# --- Separating touching pores on the model route: the waist rule ---------------
+
+def _split_cal():
+    from phloemetry.core.schema import Calibration, CalibrationSource
+    return Calibration(um_per_px_x=0.0358, um_per_px_y=0.0358, source=CalibrationSource.MANUAL_ENTRY)
+
+
+def _ellipse(shape, cx, cy, a, b, angle=0.0):
+    import numpy as np
+    yy, xx = np.mgrid[0:shape[0], 0:shape[1]].astype(np.float32)
+    c, s = np.cos(angle), np.sin(angle)
+    u = (xx - cx) * c + (yy - cy) * s
+    v = -(xx - cx) * s + (yy - cy) * c
+    return (u / a) ** 2 + (v / b) ** 2 <= 1.0
+
+
+def _count(prob, rule):
+    import numpy as np
+    from phloemetry.core import pores as pore_ops
+    from phloemetry.core.schema import PoreParams
+    pp = PoreParams(merge_oversplit=False, split_rule=rule)
+    lab = pore_ops.pores_from_probability(prob.astype(np.float32), np.ones(prob.shape, bool), _split_cal(), pp)
+    return int(lab.max()), lab
+
+
+def test_waist_rule_keeps_large_and_elongated_pores_whole():
+    """A plate of round pores with one large pore and one long pore, as on an
+    older or tilted plate. The waist rule returns one label for each."""
+    import numpy as np
+    shape = (260, 420)
+    prob = np.zeros(shape, bool)
+    for i in range(6):                                   # typical pores, radius 10 px
+        prob |= _ellipse(shape, 30 + 32 * i, 30, 10, 10)
+    prob |= _ellipse(shape, 90, 150, 34, 30)             # large pore
+    prob |= _ellipse(shape, 290, 150, 60, 11, angle=0.5)  # elongated pore
+    n_waist, lab = _count(prob, "waist")
+    assert n_waist == 8
+    assert len(np.unique(lab[_ellipse(shape, 90, 150, 30, 26)])) == 1
+    assert len(np.unique(lab[_ellipse(shape, 290, 150, 55, 8, angle=0.5)])) == 1
+
+
+def test_waist_rule_separates_pores_that_meet_at_a_waist():
+    import numpy as np
+    shape = (120, 200)
+    two = _ellipse(shape, 70, 60, 22, 22) | _ellipse(shape, 110, 60, 22, 22)   # waist 0.42 of the width
+    n, lab = _count(two, "waist")
+    assert n == 2
+    assert lab[60, 60] != lab[60, 120]
+    peanut = _ellipse(shape, 80, 60, 22, 22) | _ellipse(shape, 100, 60, 22, 22)  # waist 0.89: one pore
+    assert _count(peanut, "waist")[0] == 1
+
+
+def test_waist_rule_is_a_ratio_so_pore_size_does_not_matter():
+    shape = (400, 700)
+    for r in (8, 16, 40):                                # waist 0.31 of the width at every size
+        two = _ellipse(shape, 200, 200, r, r) | _ellipse(shape, 200 + round(1.9 * r), 200, r, r)
+        assert _count(two, "waist")[0] == 2, r
+        one = _ellipse(shape, 200, 200, 2.6 * r, r)
+        assert _count(one, "waist")[0] == 1, r
+
+
+def test_waist_rule_fills_pinholes_and_drops_slivers():
+    import numpy as np
+    shape = (140, 200)
+    pore = _ellipse(shape, 60, 70, 26, 22)
+    prob = pore.copy()
+    for x, y in ((50, 62), (58, 75), (70, 66), (66, 80), (48, 74)):   # specks
+        prob[y, x] = False
+    prob[20, 120:160] = True                                          # a one-pixel line
+    n, lab = _count(prob, "waist")
+    assert n == 1
+    assert (lab > 0).sum() == pore.sum()                              # the specks are part of the pore
+    assert not lab[20, 120:160].any()
+
+
+def test_fill_pinholes_leaves_large_holes_and_edge_background():
+    import numpy as np
+    from phloemetry.core.pores import _fill_pinholes
+    fg = np.zeros((40, 40), bool)
+    fg[5:35, 5:35] = True
+    fg[10, 10] = False                       # pinhole
+    fg[18:28, 18:28] = False                 # a 100 px hole
+    out = _fill_pinholes(fg, 20)
+    assert out[10, 10] and not out[20, 20] and not out[0, 0]
+
+
+def test_split_rule_comes_from_the_model_profile_unless_set():
+    import numpy as np
+    from phloemetry.core.schema import AnalysisParams
+    from phloemetry.core.strategy import ModelStrategy, model_profile, DEFAULT_PROFILE
+    from phloemetry.paths import bundled_model_path
+    assert DEFAULT_PROFILE["pore_split"] == "seeds"
+    assert model_profile(bundled_model_path("Desmond_unet_v1"))["pore_split"] == "seeds"   # v1 as in 0.2.0
+    assert model_profile(bundled_model_path("Desmond_unet_v2"))["pore_split"] == "waist"
+    assert model_profile(bundled_model_path("Desmond_unet_v3"))["pore_split"] == "waist"
+
+    class One:
+        n_channels = 1
+        def predict(self, g): return np.zeros(g.shape, np.float32)
+    params = AnalysisParams()
+    assert ModelStrategy(predictor=One()).pore_params(params).split_rule == "seeds"
+    waist = ModelStrategy(predictor=One(), profile={"pore_split": "waist"})
+    assert waist.pore_params(params).split_rule == "waist"
+    params.pores.split_rule = "seeds"                    # an explicit choice wins
+    assert waist.pore_params(params).split_rule == "seeds"
+    assert params.pores.split_rule == "seeds"

@@ -324,7 +324,7 @@ class ParamsPanel(QWidget):
         self.split_factor.setDecimals(1)
         self.split_factor.setSingleStep(0.1)
         self.split_factor.setValue(1.8)
-        self.split_factor.setToolTip("Higher = less splitting of pores")
+        self.split_factor.setToolTip("Classical detection only. Higher = less splitting of pores")
         pform.addRow("Split threshold (× typical)", self.split_factor)
         pv.addLayout(pform)
 

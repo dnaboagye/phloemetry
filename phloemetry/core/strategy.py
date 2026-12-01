@@ -149,6 +149,12 @@ class ModelStrategy(DetectionStrategy):
       central plate. It is meant for a whole-frame region model
       (``Desmond_unet_v3.1``), whose mask already follows the cell wall.
 
+    * ``pore_split``: how a blob of the learned pore mask is divided into pores.
+      ``"seeds"`` (default) is the 0.2.0 rule, kept for Desmond_unet_v1;
+      ``"waist"`` cuts only where the blob pinches
+      (:func:`pores.split_at_waists`) and is what v2 and v3 use. Setting
+      ``params.pores.split_rule`` overrides the profile.
+
     One tube per image is the default. With
     ``params.segmentation.single_tube`` off, every further tube that shows a
     plate is reported as well (:meth:`find_tubes`), each with its own plate
@@ -372,7 +378,7 @@ class ModelStrategy(DetectionStrategy):
         return prob
 
     def pore_params(self, params: AnalysisParams):
-        """The pore parameters this model runs with (the over-split merge rule)."""
+        """The pore parameters this model runs with (merge rule and split rule)."""
         n_ch = getattr(self._get_predictor(), "n_channels", 1)
         pore_params = params.pores
         if n_ch < 3 and getattr(pore_params, "merge_oversplit", True):
@@ -383,6 +389,11 @@ class ModelStrategy(DetectionStrategy):
             # correct splits for 19 fixes. Multi-channel models (v2.1: 248
             # fixes for 24) and the classical path keep it.
             pore_params = pore_params.model_copy(update={"merge_oversplit": False})
+        if getattr(pore_params, "split_rule", None) is None:
+            # How touching pores are separated is the model's choice (profile
+            # key "pore_split") unless the caller set a rule.
+            pore_params = pore_params.model_copy(
+                update={"split_rule": self.profile.get("pore_split") or "seeds"})
         return pore_params
 
     def evidence(self, gray_roi: np.ndarray, cal: Calibration, params: AnalysisParams,
@@ -754,7 +765,8 @@ def _load_predictor(model_path: str):
 
 #: What a model without a card (or a card without a profile) does: the
 #: 0.2.0 route. A browsed custom model therefore behaves like v1.
-DEFAULT_PROFILE = {"regions": "classical", "plate": "pore_hull", "tube": "wall_or_hull"}
+DEFAULT_PROFILE = {"regions": "classical", "plate": "pore_hull", "tube": "wall_or_hull",
+                   "pore_split": "seeds"}
 
 
 def model_profile(model_name: Optional[str]) -> dict:

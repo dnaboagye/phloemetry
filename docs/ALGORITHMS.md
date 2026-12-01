@@ -598,6 +598,118 @@ models, where it is strongly favourable, and is skipped for pore-only models.
 | v1 (rule skipped) | 31 | 32 | 134 | 3540 |
 |---|---:|---:|---:|---:|
 
+## 7.6b Separating touching pores on the model route (waist rule)
+
+The pore network returns a probability map that is close to binary: inside a
+pore it is flat near 1. Through 0.3.3 the model route seeded one marker per
+maximum of the smoothed map, at least one "typical radius" apart, and ran a
+watershed on the map. Two things made that cut single pores:
+
+- The typical radius was the 75th percentile of the distance map over the pore
+  mask. Measured against the reviewed pores it is 0.47 of the median pore
+  radius (5th to 95th percentile over images: 0.40 to 0.55).
+- A flat map has no single summit, so any pore with room for two seeds that
+  far apart got two, and the watershed drew a straight cut between them.
+
+Of the 1,110 cuts that rule made on 147 reviewed images, 591 ran through one
+reviewed pore. The pores affected were the large and the elongated ones: 10.4 %
+of pores with an aspect ratio above 3 were cut, against about 2 % of
+near-round pores, and the rate rose with plate age (0.7 % on the SP24SP 1 m
+plates, 3.9 % at 2 m, 6.8 % at 3 m). The 0.3.0 check in 7.6a did not show it
+because it used PTRC and Test Folder A, which are mostly small round pores.
+
+`split_at_waists` uses the shape of the mask instead. Two pores whose masks
+have fused meet at a waist. One pore does not, whether it is round, long or
+irregular. The rule:
+
+1. Fill holes in the mask of up to 8 % of a typical pore's area
+   (`PINHOLE_MAX_PORE_FRACTION`). Bright specks punch pinholes in a pore, and a
+   pinhole lowers the distance map around it.
+2. Take the distance map of the mask, smooth it lightly (sigma 0.15 of the
+   typical radius, at least 0.7 px), and take its logarithm.
+3. Seed one marker per summit that stands at least `log(1 / waist_ratio)`
+   above the saddle to its neighbour. With `waist_ratio = 0.5`, two parts of a
+   blob are separate pores only if the blob narrows between them to less than
+   half the width of the narrower part. The logarithm makes this a ratio, so
+   it does not depend on pore size.
+4. Watershed on the negated log distance map, inside the mask.
+
+A blob narrower than 2 px after smoothing (`MIN_INSCRIBED_RADIUS_PX`) gets no
+label. The seed rule dropped such slivers too, by never seeding them.
+
+Scored on the reviewed pores inside the reviewed tube, from the same network
+output. A reviewed pore is split when two or more detections lie mostly inside
+it, each covering at least 10 % of it. A detection is a false merge when it
+holds more than half of each of two reviewed pores. Reviewed pores that touch
+another reviewed pore are left out (see the note below).
+
+| 76 hand-reviewed images, 9,532 pores | pores split | false merges | missed | detections with no reviewed pore | images off by > 10 % in count |
+|---|---:|---:|---:|---:|---:|
+| seed rule | 509 (5.3 %) | 8 | 447 | 402 | 22 |
+| waist rule | 105 (1.1 %) | 11 | 418 | 429 | 9 |
+
+On the 30 images of the locked test list (`training_runs/v3_1/dataset/splits.json`),
+which were not used to choose the rule or its ratio: 119 split pores became 29,
+and false merges went from 29 to 30. The median per-image error in the mean
+pore area on the hand-reviewed images went from 9.3 % low to 6.0 % low. What
+remains is not splitting; it is small spurious detections and where the 0.5
+contour sits relative to a drawn outline.
+
+Alternatives measured on the same images: the 7.6a rejoin rule after the seed
+rule (402 split, 8 merged), no splitting at all (73 split, 54 merged), and
+seeds that need a dip in the probability (160 split at a dip of 0.10, 114 at
+0.20, with 12 and 21 merged). The 73 that remain without any splitting are
+pores whose mask is in two pieces, for example where debris crosses the pore;
+no seeding rule joins those.
+
+The rule is chosen per model by the profile key `pore_split`. Desmond_unet_v2
+and v3 use `"waist"`. Desmond_unet_v1 keeps `"seeds"` so that it still behaves
+as in 0.2.0. `PoreParams.split_rule` overrides the profile, and
+`PoreParams.waist_ratio` sets the ratio.
+
+**What the waist rule leaves, and what was tried.** After it, about 1.1 % of
+reviewed pores are still found in two or more pieces, 0.1 % are merged with a
+neighbour, and about 4 % of detections have no reviewed pore. Three things were
+measured against these on the same images and not adopted:
+
+- *Joining two pieces by rule.* For 109 pairs of pieces of one reviewed pore
+  and 4,401 pairs of neighbouring pores, the gap width, the probability in the
+  gap, the gap's brightness, the size of the union and its convexity were
+  recorded. The most useful single measure is the gap relative to the image's
+  own wall width (median 0.46 for one pore, 1.00 for two). The best rules still
+  joined two or three pairs of real neighbours for every six to eight pieces
+  joined on the locked test images, and most of what they joined were waist
+  cuts, not separate blobs. Many of these pores are in pieces because the
+  network marks only the dark part of a shaded or debris-filled pore, which no
+  joining rule restores.
+- *Dropping detections by confidence or size.* The detections with no reviewed
+  pore are small (median 0.19 of the image's median pore area) and less
+  confident (median probability 0.76 against 0.95), but so are many reviewed
+  small pores. Dropping blobs whose highest probability is under 0.9 removes
+  151 of the 429 and also 352 detections that match a reviewed pore. Some of
+  the 429 are pores the reviewer did not outline.
+- *A pilot pore network with two outputs*, the whole pore and its core (the
+  inner part of each reviewed outline), one pore per core. Trained for 3,000
+  steps on 92 hand-reviewed images. On 15 locked test images of the same kind
+  (1,886 pores), against the waist rule: pores in pieces 23 to 15, false merges
+  7 to 4, missed 83 to 46, detections with no reviewed pore 68 to 126. On 15
+  locked test images from the v2.1 dataset (1,600 pores): false merges 23 to
+  37, missed 26 to 52, detections with no reviewed pore 81 to 159. Stricter
+  decoding traded missed pores for stray ones about one for one.
+
+These three errors come from the pore map, not from how it is divided, so the
+way to reduce them further is a retrained pore network: whole-pore and core
+targets as in the pilot, trained to convergence on every reviewed set, with the
+labels that carry cuts repaired first.
+
+**A note on the reviewed labels.** In the 71 images of the v2.1 dataset (PTRC,
+Test Folder A, Trial 1, 1 m), 613 pairs of reviewed pores touch with no wall
+between them, which a drawn outline does not produce and a watershed does. One
+image is stored with 228 pores where the plate has about 128. Those labels
+carry cuts from the detector they were reviewed from, so a detector that
+makes the same cuts scores well against them. Counts against that set should
+use only the reviewed pores that touch no other.
+
 ## 7.7 Finding the sieve tube
 
 Measured on the 24 reviewed PTRC plates (tube IoU against the reviewed

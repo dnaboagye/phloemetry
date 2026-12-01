@@ -1,7 +1,7 @@
 # How Phloemetry works
 
 A code-level guide for developers who need to change the analysis, add a detector
-or model, or debug a result. It describes Phloemetry 0.3.3. The
+or model, or debug a result. It describes Phloemetry 0.3.4. The
 scientific justification for each step, with the validation numbers, is in
 [ALGORITHMS.md](ALGORITHMS.md); the model zoo and training data are in
 [ML.md](ML.md); the on-disk formats are in [DATA_SCHEMA.md](DATA_SCHEMA.md).
@@ -240,7 +240,8 @@ tests run it without ONNX files.
    of 0.706, against 0.465 for classical and 0.354 for the raw learned mask.
 4. Pores: `pores.pores_from_probability(pore_prob, tube_mask, cal,
    self.pore_params(params))` (Section 7.3). `pore_params` turns
-   `merge_oversplit` off for 1-channel models.
+   `merge_oversplit` off for 1-channel models and fills in `split_rule` from
+   the profile key `pore_split` when the caller left it unset.
 5. Plate: profile `"pore_hull"` (default) gives the convex hull of the pores
    clipped to the tube. Profile `"learned"` would use the plate channel; no bundled
    model uses it, because the learned plate followed the wrong outline on reviewed
@@ -287,12 +288,12 @@ What a model does with its channels is declared in its card, not in code:
 
 ```json
 "train_um_per_px": 0.0358,
-"profile": {"regions": "Desmond_unet_v2.1", "plate": "pore_hull"}
+"profile": {"regions": "Desmond_unet_v2.1", "plate": "pore_hull", "pore_split": "waist"}
 ```
 
 - `model_profile(path)` merges the card's `profile` over
-  `DEFAULT_PROFILE = {"regions": "classical", "plate": "pore_hull", "tube": "wall_or_hull"}`. A browsed
-  model with no card therefore behaves like v1.
+  `DEFAULT_PROFILE = {"regions": "classical", "plate": "pore_hull", "tube": "wall_or_hull",
+  "pore_split": "seeds"}`. A browsed model with no card therefore behaves like v1.
 - `region_model_for(path)` resolves `regions` to a bundled model by name (hidden
   models included) or to a relative or absolute `.onnx` path.
 - `paths.bundled_models()` lists `phloemetry/models/*/model.onnx`, skipping cards
@@ -335,9 +336,19 @@ mesh, and each pore is the dark part of its basin. Then `filter_pores`.
 
 ### 7.3 `pores_from_probability` (model instances)
 
-Foreground is `prob >= 0.5` inside the region. Seeds are maxima of the
-Gaussian-smoothed probability (sigma `0.6 * typical radius`), at least one typical
-radius apart. A watershed on the probability surface separates touching pores.
+Foreground is `prob >= 0.5` inside the region. `params.split_rule` decides how a
+blob of it becomes pores:
+
+- `"waist"` (v2, v3): pinholes are filled (`_fill_pinholes`), then
+  `split_at_waists` seeds one marker per summit of the log distance map that
+  stands `log(1 / waist_ratio)` above its saddle, and a watershed on that map
+  cuts the blob. A blob is cut only where it narrows to less than `waist_ratio`
+  (0.5) of the narrower part's width. See `docs/ALGORITHMS.md` §7.6b.
+- `"seeds"` or unset (v1, browsed models): seeds are maxima of the
+  Gaussian-smoothed probability (sigma `0.6 * typical radius`), at least one
+  typical radius apart, and a watershed on the probability surface separates
+  them. This is the 0.2.0 rule. It cuts large and elongated pores in two.
+
 Then `filter_pores(..., apply_depth=False, evidence=prob)`: the depth test is
 skipped because the network already decided pore-ness.
 

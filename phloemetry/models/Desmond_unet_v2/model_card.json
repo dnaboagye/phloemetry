@@ -19,7 +19,8 @@
   "train_um_per_px_note": "Median pixel size of the source micrographs in dataset_dir (9 images, range 0.0193-0.0465 um/px). Inference resamples finer images to this scale; see docs/ML.md.",
   "profile": {
     "regions": "Desmond_unet_v2.1",
-    "plate": "pore_hull"
+    "plate": "pore_hull",
+    "pore_split": "waist"
   },
-  "profile_note": "regions: the bundled multi-region model whose plate and tube channels anchor the sieve tube (closed bright-wall cell containing the learned plate, else the hull of learned tube and plate). plate: the convex hull of the detected pores clipped to the tube, the same construction the Adjust Tube route uses."
+  "profile_note": "regions: the bundled multi-region model whose plate and tube channels anchor the sieve tube (closed bright-wall cell containing the learned plate, else the hull of learned tube and plate). plate: the convex hull of the detected pores clipped to the tube, the same construction the Adjust Tube route uses. pore_split: 'waist' separates touching pores only where the pore mask pinches, so a large or elongated pore is not cut in two."
 }

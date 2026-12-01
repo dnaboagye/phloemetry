@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import datetime as _dt
 from enum import Enum
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -154,6 +154,15 @@ class PoreParams(_Tolerant):
         description="Rejoin watershed over-splits: adjacent fragments whose union is convex with no waist.")
     watershed: bool = Field(default=True,
         description="Split touching/merged pores by distance-transform watershed.")
+    # Model route only. How a blob of the learned pore mask is divided into
+    # pores: "seeds" is the 0.2.0 rule (probability maxima a typical radius
+    # apart), "waist" cuts only where the blob pinches. None leaves the choice
+    # to the model's profile ("pore_split" in its card). See pores.split_at_waists.
+    split_rule: Optional[Literal["seeds", "waist"]] = Field(default=None,
+        description="Model route: how touching pores are separated. None = the model's profile decides.")
+    waist_ratio: float = Field(default=0.5, gt=0.0, lt=1.0,
+        description="Waist rule: cut a blob only where its width falls below this "
+                    "fraction of the narrower side's width. Lower = fewer cuts.")
     close_um: float = Field(default=0.05, ge=0.0,
         description="Morphological closing radius to bridge broken pore rims, µm.")
 

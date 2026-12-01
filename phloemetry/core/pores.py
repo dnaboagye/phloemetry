@@ -24,7 +24,7 @@ import numpy as np
 from scipy import ndimage as ndi
 from skimage.filters import threshold_otsu
 from skimage.measure import regionprops
-from skimage.morphology import h_maxima
+from skimage.morphology import h_maxima, local_maxima, reconstruction
 from skimage.segmentation import watershed
 
 from .schema import Calibration, PoreParams
@@ -379,23 +379,108 @@ def filter_pores(labels: np.ndarray, raw_gray: np.ndarray,
     return keep
 
 
+#: Waist rule: holes in the pore mask up to this fraction of a typical pore's
+#: area are filled before anything is measured. Bright specks on the image
+#: punch pinholes in a pore, and a pinhole lowers the distance map around it.
+PINHOLE_MAX_PORE_FRACTION = 0.08
+
+#: Waist rule: a blob narrower than twice this (after the distance map is
+#: smoothed) is not a pore. The seed rule dropped such slivers implicitly, by
+#: never giving them a seed; here the floor is stated.
+MIN_INSCRIBED_RADIUS_PX = 1.0
+
+
+def _typical_radius_px(fg: np.ndarray) -> float:
+    """Typical pore radius: the median, over blobs, of the largest inscribed radius."""
+    lab, n = ndi.label(fg)
+    if n == 0:
+        return 2.0
+    dist = ndi.distance_transform_edt(fg)
+    r = np.asarray(ndi.maximum(dist, lab, index=np.arange(1, n + 1)), dtype=float)
+    r = r[r >= 1.5]                               # specks say nothing about pore size
+    return float(np.median(r)) if r.size else 2.0
+
+
+def _fill_pinholes(fg: np.ndarray, max_area_px: int) -> np.ndarray:
+    """Fill enclosed holes of at most ``max_area_px`` pixels."""
+    holes, n = ndi.label(~fg)
+    if n == 0:
+        return fg
+    area = np.bincount(holes.ravel(), minlength=n + 1)
+    small = area <= max_area_px
+    small[0] = False
+    # A "hole" that reaches the image edge is background, whatever its size.
+    for edge in (holes[0], holes[-1], holes[:, 0], holes[:, -1]):
+        small[np.unique(edge)] = False
+    return fg | small[holes]
+
+
+def split_at_waists(fg: np.ndarray, keep: float = 0.5) -> np.ndarray:
+    """Label the pores in a foreground mask, cutting a blob only where it pinches.
+
+    The learned pore map is flat inside a pore, so it has no peak to seed from,
+    and seeds placed a fixed distance apart cut any pore large or long enough to
+    hold two of them. Shape does separate the cases. Two pores whose masks have
+    fused meet at a waist; one pore, round, elongated or irregular, does not.
+
+    Seeds are the summits of the *log* distance map that stand at least
+    ``log(1 / keep)`` above the saddle to a neighbouring summit. In plain
+    terms: two parts of a blob are separate pores only if the blob narrows
+    between them to less than ``keep`` times the width of the narrower part.
+    Working in the log makes the test a ratio, so it holds for small and large
+    pores alike. Blobs thinner than ``MIN_INSCRIBED_RADIUS_PX`` get no label.
+    """
+    fg = fg.astype(bool)
+    if not fg.any():
+        return np.zeros(fg.shape, dtype=np.int32)
+    typ_r = _typical_radius_px(fg)
+    dist = ndi.distance_transform_edt(fg)
+    # Light smoothing, so a ragged outline does not make maxima of its own.
+    dist = ndi.gaussian_filter(dist, sigma=max(0.7, 0.15 * typ_r))
+    h = float(np.log(1.0 / keep))
+    floor = float(np.log(MIN_INSCRIBED_RADIUS_PX * keep))
+    logd = np.maximum(np.log(np.maximum(np.where(fg, dist, 0.0), 1e-6)), floor)
+    # h-maxima as whole regions: flood the map from h below each summit and take
+    # the flat tops. Two summits joined above that level share one top, hence
+    # one seed. (skimage's h_maxima marks summit pixels instead, and gives two
+    # seeds to two summits of exactly equal height however shallow the saddle.)
+    flooded = reconstruction(logd - h, logd, method="dilation")
+    tops = local_maxima(flooded) & fg & (flooded > floor + 1e-9)
+    markers, n = ndi.label(tops, structure=np.ones((3, 3), bool))
+    if n == 0:
+        return np.zeros(fg.shape, dtype=np.int32)
+    return np.where(fg, watershed(-logd, markers, mask=fg), 0).astype(np.int32)
+
+
 def pores_from_probability(prob: np.ndarray, region_mask: np.ndarray,
                            cal: Calibration, params: PoreParams) -> np.ndarray:
     """Segment pore instances from a learned foreground **probability** map.
 
-    Mirrors :func:`segment_pores_in_region` but treats ``prob`` (high = pore) as the
-    signal instead of image darkness: threshold to a foreground mask, seed one
-    marker per pore at probability maxima (spaced ~one pore radius apart), and
-    watershed on the probability surface so touching pores separate. Size/shape
-    filtering is applied; the depth filter is skipped because the model already
-    learned pore-ness.
-    """
-    from skimage.feature import peak_local_max
+    The map is thresholded to a foreground mask and each blob of it is divided
+    into pores by ``params.split_rule``:
 
+    * ``"waist"`` cuts a blob only where it pinches (:func:`split_at_waists`),
+      after pinholes are filled.
+    * ``"seeds"`` (also used when the rule is unset) is the 0.2.0 rule: one
+      marker per probability maximum, spaced about one typical radius apart, and
+      a watershed on the probability surface. It cuts large and elongated pores
+      in two; it is kept so that a model can reproduce its earlier results.
+
+    Size/shape filtering is applied; the depth filter is skipped because the
+    model already learned pore-ness.
+    """
     region = region_mask.astype(bool)
     fg = (prob >= 0.5) & region
     if not fg.any():
         return np.zeros(prob.shape, dtype=np.int32)
+
+    if getattr(params, "split_rule", None) == "waist":
+        typ_r = _typical_radius_px(fg)
+        fg = _fill_pinholes(fg, int(PINHOLE_MAX_PORE_FRACTION * np.pi * typ_r ** 2)) & region
+        labels = split_at_waists(fg, float(getattr(params, "waist_ratio", 0.5)))
+        return filter_pores(labels, None, cal, params, apply_depth=False, evidence=prob)
+
+    from skimage.feature import peak_local_max
 
     dist = ndi.distance_transform_edt(fg)
     dvals = dist[fg]

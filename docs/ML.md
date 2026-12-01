@@ -52,9 +52,9 @@ masks — which the dataset was already exporting and training was ignoring.
     back to the classical pore-clustering, so the path is always robust.
   - **Plate:** the learned plate channel, clipped to the tube; falls back to the
     convex hull of the detected pores when the channel is weak.
-  - **Pores:** `pores.pores_from_probability` turns the pore channel into instances
-    with the same seed + intensity watershed the classical detector uses. Large
-    images are tiled with overlap to bound memory.
+  - **Pores:** `pores.pores_from_probability` turns the pore channel into instances.
+    How touching pores are separated is set by the profile key `pore_split`
+    (below). Large images are tiled with overlap to bound memory.
 
 ## Workflow
 
@@ -145,15 +145,17 @@ Since 0.3.0 what a model does with its channels is declared in its
 |-----|--------|---------|
 | `regions` | `"classical"` (default) or the name of a bundled model | where the plate/tube channels come from when the primary is pore-only |
 | `plate` | `"pore_hull"` (default) or `"learned"` | the plate is the convex hull of the detected pores clipped to the tube, or the model's plate channel |
+| `pore_split` | `"seeds"` (default) or `"waist"` | how a blob of the pore mask is divided into pores: probability maxima a typical radius apart (the 0.2.0 rule), or a cut only where the blob pinches (`docs/ALGORITHMS.md` §7.6b) |
 
 **Desmond_unet_v2** is v1's network (a copy of the same `model.onnx`) with the
-profile `{"regions": "Desmond_unet_v2.1", "plate": "pore_hull"}`: v1 detects
+profile `{"regions": "Desmond_unet_v2.1", "plate": "pore_hull", "pore_split": "waist"}`: v1 detects
 the pores, v2.1 supplies the plate and tube channels, and the tube is chosen by
 the wall-cell-else-hull rule in `docs/ALGORITHMS.md` §7.7. The learned plate is
 only the anchor for that rule; the plate reported is the hull of the pores,
 which is the shape the reviewed plates have and what the Adjust Tube route
-built all along. **Desmond_unet_v1** carries `{"regions": "classical"}` and so
-behaves as it did in 0.2.0. A browsed model without a card gets the v1 profile.
+built all along. Touching pores are separated by the waist rule.
+**Desmond_unet_v1** carries `{"regions": "classical"}` and so
+behaves as it did in 0.2.0, the seed rule included. A browsed model without a card gets the v1 profile.
 v2.1 ships with `"listed": false`: it is not offered in the menu, only run for
 v2. On the reviewed PTRC 1026 (105 pores, cut-away plate) v2 finds 105 pores,
 the reviewed tube exactly (IoU 1.00) and a reconstruction at 85 % visible; v1
@@ -196,7 +198,7 @@ outlines are v2's own output accepted by the reviewer, so the comparison
 favours v2. The split is by image, stratified by source; it is not by plant.
 
 **Desmond_unet_v3** carries the profile
-`{"regions": "Desmond_unet_v3.1", "plate": "pore_hull", "tube": "learned"}`.
+`{"regions": "Desmond_unet_v3.1", "plate": "pore_hull", "tube": "learned", "pore_split": "waist"}`.
 The `tube` key is new:
 
 | value | meaning |
