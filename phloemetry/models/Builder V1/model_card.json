@@ -1,0 +1,20 @@
+{
+  "name": "Builder V1",
+  "menu_order": 1,
+  "app_version": "1.0.0",
+  "created_utc": "2026-07-16T01:47:04.672055+00:00",
+  "arch": "unet",
+  "base_channels": 32,
+  "input": "1x1xHxW float [0,1]",
+  "output": "pore foreground probability (sigmoid)",
+  "epochs": 150,
+  "crop": 256,
+  "lr": 0.001,
+  "train_um_per_px": 0.0358,
+  "train_um_per_px_note": "Median pixel size of the training micrographs (range 0.0193-0.0465 um/px). Inference resamples finer images to this scale; see docs/ML.md.",
+  "profile": {
+    "regions": "classical",
+    "plate": "pore_hull"
+  },
+  "profile_note": "Pores from this model, the sieve tube from the classical closed-wall-cell / pore-cluster route, the plate as the convex hull of the pores clipped to the tube."
+}

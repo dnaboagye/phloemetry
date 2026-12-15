@@ -1,0 +1,30 @@
+{
+  "name": "Builder V2 tube",
+  "app_version": "1.0.0",
+  "created_utc": "2026-12-15T18:40:18.174424+00:00",
+  "arch": "context_unet",
+  "base_channels": 16,
+  "input": "1x1xHxW float [0,1], whole frame at train_um_per_px, databar removed",
+  "output_channels": [
+    "plate",
+    "tube"
+  ],
+  "output": "plate + tube foreground probability (independent sigmoids)",
+  "epochs": 150,
+  "canvas": 384,
+  "lr": 0.002,
+  "train_um_per_px": 0.12,
+  "listed": false,
+  "role": "regions",
+  "max_frame_px": 512,
+  "max_frame_px_note": "A frame whose long side would exceed this many pixels at train_um_per_px is resampled until it fits; training frames were prepared the same way (scripts/build_builder_v2_dataset.py).",
+  "role_note": "Not offered in the model menu. Supplies the tube probability channel to Builder V2 (its plate channel only helps to pick the tube). It is run on the whole frame resampled to train_um_per_px, or coarser when max_frame_px asks for it.",
+  "train_um_per_px_note": "Pixel size a training frame was resampled to, databar removed, unless its long side would then exceed max_frame_px; such a frame was resampled to that length instead.",
+  "dataset_note": "15 reviewed micrographs of tree phloem were added for this model: 8 train (listed four times each), 2 validation, 5 test. Built with scripts/build_builder_v2_dataset.py.",
+  "test_tree": {
+    "n": 5,
+    "tube_iou_mean": 0.659,
+    "tube_iou_below_0.5": 1,
+    "note": "At the network, before the pipeline picks and regularises the tube. Through the pipeline the five score 0.810."
+  }
+}

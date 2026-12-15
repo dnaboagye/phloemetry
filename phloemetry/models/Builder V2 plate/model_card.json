@@ -1,0 +1,27 @@
+{
+  "name": "Builder V2 plate",
+  "app_version": "1.0.0",
+  "created_utc": "2026-12-15T21:46:18.433558+00:00",
+  "arch": "context_unet",
+  "base_channels": 16,
+  "in_channels": 3,
+  "input": "1x3x320x320 float [0,1]: a square crop around one sieve tube (side 1.25 x the longer side of its bounding box) resampled to 320 px; channels [image, pore probability, tube mask]",
+  "input_channels": [
+    "image",
+    "pore_probability",
+    "tube"
+  ],
+  "output_channels": [
+    "plate"
+  ],
+  "output": "plate foreground probability (sigmoid) on the crop",
+  "steps": 3000,
+  "batch_size": 8,
+  "lr": 0.002,
+  "crop_px": 320,
+  "crop_margin": 1.25,
+  "listed": false,
+  "role": "plate",
+  "role_note": "Not offered in the model menu. Outlines the freely observable porous plate of one tube for Builder V2, as 'Arya 1 plate' does for Arya 1.",
+  "dataset_note": "The plates of 10 micrographs of tree phloem (8 train, listed four times each, and 2 validation) were added for this model. Trained with scripts/train_plate_refiner.py."
+}

@@ -1,0 +1,67 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+*.spec.bak
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Test / coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editors
+.idea/
+.vscode/
+*.swp
+
+# App runtime data (user projects live outside the repo)
+/runtime_projects/
+*.sqlite
+*.sqlite-journal
+
+# Large binary sample micrographs are NOT committed (see sample_images/README.md)
+Sample Measurements/
+sample_images/*.tif
+sample_images/*.tiff
+
+# Local working project folders: these hold unpublished micrographs and must
+# never be pushed. Keep scratch projects outside the repo where possible.
+/Test Folder A/
+/Test Folder B/
+
+# Third-party reference papers kept locally (copyrighted; not ours to redistribute)
+/2024.05.06.592763v1.full.pdf
+
+# PyInstaller
+*.manifest
+
+# Icon build intermediates (the .icns/.ico are committed; these are regenerable)
+packaging/icons/*.iconset/
+packaging/icons/icon_1024.png
+
+# Scratch spreadsheet exports / Office lock files (kept on disk, not in git)
+/TT2.xlsx
+~$*.xlsx
+~$*.pptx
+~$*.docx
+/Plate Reconstruction/
+/training_runs/
+
+# Internal assessment report: results on unpublished images, kept on disk only
+/docs/DETECTION_ASSESSMENT.md
+
+# Third-party skill package kept out of the repo
+/UI-UX Skill/
+/.claude/

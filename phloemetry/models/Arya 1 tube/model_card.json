@@ -1,0 +1,22 @@
+{
+  "name": "Arya 1 tube",
+  "app_version": "1.0.0",
+  "created_utc": "2026-12-03T08:29:22.525123+00:00",
+  "arch": "context_unet",
+  "base_channels": 16,
+  "input": "1x1xHxW float [0,1], whole frame at train_um_per_px, databar removed",
+  "output_channels": [
+    "plate",
+    "tube"
+  ],
+  "output": "plate + tube foreground probability (independent sigmoids)",
+  "epochs": 150,
+  "canvas": 384,
+  "lr": 0.002,
+  "train_um_per_px": 0.12,
+  "listed": false,
+  "role": "regions",
+  "role_note": "Not offered in the model menu. Supplies the tube probability channel to Arya 1 (its plate channel only helps to pick the tube). It is run on the whole frame resampled to train_um_per_px.",
+  "train_um_per_px_note": "Pixel size every training frame was resampled to, databar removed. Inference resamples finer images to this scale; coarser ones run as they are.",
+  "dataset_note": "Built with scripts/build_region_dataset.py and scripts/build_arya1_dataset.py."
+}

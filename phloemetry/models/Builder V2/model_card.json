@@ -1,0 +1,29 @@
+{
+  "name": "Builder V2",
+  "menu_order": 3,
+  "app_version": "1.0.0",
+  "created_utc": "2026-12-15T21:46:18.433558+00:00",
+  "arch": "unet",
+  "base_channels": 32,
+  "input": "1x1xHxW float [0,1]",
+  "output": "pore foreground probability (sigmoid)",
+  "epochs": 150,
+  "crop": 256,
+  "lr": 0.001,
+  "train_um_per_px": 0.0358,
+  "train_um_per_px_note": "Median pixel size of the training micrographs (range 0.0193-0.0465 um/px). Inference resamples finer images to this scale; see docs/ML.md.",
+  "weights_from": "Builder V1",
+  "weights_note": "Same pore network as Builder V1. Builder V2 adds the large pores of a second pore network and pairs them with its own whole-frame tube model and per-tube plate model, all three trained with micrographs of tree phloem.",
+  "profile": {
+    "regions": "Builder V2 tube",
+    "plate": "refined",
+    "plate_model": "Builder V2 plate",
+    "tube": "learned",
+    "pore_split": "waist",
+    "large_pores": {
+      "model": "Builder V2 large pores",
+      "min_diameter_px": 30
+    }
+  },
+  "profile_note": "As Arya 1, with three differences. regions: 'Builder V2 tube', which is run at its training pixel size or, for a frame that would then be longer than 512 px, at the pixel size that makes the long side 512 px (max_frame_px in that model's card). plate_model: 'Builder V2 plate'. large_pores: the parts of the second pore network's map that are at least min_diameter_px across (diameter of the circle of equal area, in pixels of the image as the networks are given it) are laid over the first network's map; smaller pores are left to the first network."
+}

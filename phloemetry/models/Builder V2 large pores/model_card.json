@@ -1,0 +1,22 @@
+{
+  "name": "Builder V2 large pores",
+  "app_version": "1.0.0",
+  "created_utc": "2026-12-15T21:46:18.433558+00:00",
+  "arch": "unet, four poolings, channels 32-64-128-256-256, whole-pore and core outputs (the whole-pore output is exported)",
+  "base_channels": 32,
+  "depth": 4,
+  "input": "1x1xHxW float [0,1], the image as the pore network of Builder V2 is given it",
+  "output": "pore foreground probability (sigmoid)",
+  "steps": 2000,
+  "best_step": 1200,
+  "batch_size": 4,
+  "crop": 256,
+  "lr": 0.0003,
+  "train_um_per_px": 0.0358,
+  "listed": false,
+  "role": "large_pores",
+  "role_note": "Not offered in the model menu. Builder V2 takes from it only the pores at least 30 px across, which the first pore network (a 92 px window) marks in pieces or only at their darkest part. Alone it makes more errors than that network on small-pored plates.",
+  "dataset_note": "Trained further on 8 micrographs of tree phloem magnified between 0.5x and 1.6x, selected on 2 more.",
+  "n_train_tree": 8,
+  "n_val_tree": 2
+}

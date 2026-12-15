@@ -1,0 +1,25 @@
+{
+  "name": "Arya 1",
+  "menu_order": 2,
+  "app_version": "1.0.0",
+  "created_utc": "2026-12-03T09:40:00+00:00",
+  "arch": "unet",
+  "base_channels": 32,
+  "input": "1x1xHxW float [0,1]",
+  "output": "pore foreground probability (sigmoid)",
+  "epochs": 150,
+  "crop": 256,
+  "lr": 0.001,
+  "train_um_per_px": 0.0358,
+  "train_um_per_px_note": "Median pixel size of the training micrographs (range 0.0193-0.0465 um/px). Inference resamples finer images to this scale; see docs/ML.md.",
+  "weights_from": "Builder V1",
+  "weights_note": "Same pore network as Builder V1. Arya 1 pairs it with the whole-frame tube model and the per-tube plate model below.",
+  "profile": {
+    "regions": "Arya 1 tube",
+    "plate": "refined",
+    "plate_model": "Arya 1 plate",
+    "tube": "learned",
+    "pore_split": "waist"
+  },
+  "profile_note": "regions: the bundled whole-frame model whose tube channel is the sieve tube. tube: 'learned' takes that tube as it is. plate: 'refined' runs plate_model on each tube and takes its outline of the freely observable porous plate; when that model's plate holds under half of the pore area the convex hull of the pores is used. pore_split: 'waist' separates touching pores at waists."
+}
