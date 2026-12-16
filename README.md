@@ -2,10 +2,10 @@
 
 Phloemetry is a desktop app for macOS and Windows that measures **sieve tubes**,
 **sieve plates** and **sieve pores** in scanning electron micrographs of plant
-phloem. It calibrates an image, outlines the tube, the plate and every pore, and
-reports areas, perimeters, radii, porosity and, if you supply two measurements
-from longitudinal sections, the sieve tube-specific conductivity. Every outline
-can be corrected by hand, and the results follow the correction.
+phloem. It calibrates the image, outlines the tube, the plate and every pore, and
+reports areas, perimeters, radii, porosity and, if you supply sieve element length
+and plate thickness, it will calculate the sieve tube-specific conductivity. Every
+outline can be corrected by hand, and the results follow the correction.
 
 The analysis runs on your computer. No image or result is sent anywhere, so the
 app can be used with unpublished data. The one thing it asks the internet is
@@ -23,9 +23,9 @@ The files are on the [releases page](https://github.com/dnaboagye/phloemetry/rel
 
 ## What it measures
 
-- **Calibration.** The pixel size is read from FEI/Thermo, OME-TIFF or ImageJ
-  metadata. For any other image, draw a line along the printed scale bar and type
-  its length, or type the pixel size.
+- **Calibration.** The pixel size is read from the metadata of the image. For images
+  without metadata, users can draw a line along the printed scale bar and type its
+  length, or type the pixel size.
 - **Sieve tube**: area, perimeter and radius.
 - **Sieve plate**: area, radius and porosity.
 - **Pores**: the number, the area and radius of each pore, and the mean, median,
@@ -48,19 +48,18 @@ How each figure is computed is in [`docs/ALGORITHMS.md`](docs/ALGORITHMS.md).
 
 ## Models
 
-Three trained models are built in, and classical detection, which needs no model,
-is available beside them.
+Classical detection + three trained models built in.
 
 | Model | Sieve tube | Sieve plate | Use it for |
 |---|---|---|---|
 | **Builder V1** (selected at the start) | classical | the convex hull of the pores | images where you outline the tube yourself |
-| **Arya 1** | learned | learned: it stops at the edge of a cut and goes around material lying over the plate | stem phloem with small to medium pores |
-| **Builder V2** | learned | learned, as Arya 1 | wide sieve tubes, large pores and wide fields of view, such as tree phloem |
+| **Arya 1** | learned | learned: it stops at the edge of a cut and goes around material lying over the plate | phloem with small to medium pores |
+| **Builder V2** | learned | learned, as Arya 1 | wide sieve tubes, large pores and wide fields of view |
 
 All three find pores with the same network. Builder V2 adds a second network for
 pores that are too large for the first.
 
-These are test results on micrographs that no part of the models was trained on,
+Below are test results on micrographs that were not used in training the models,
 scored by intersection over union (IoU, 1 is a perfect match) against reviewed
 outlines:
 
@@ -71,9 +70,9 @@ outlines:
 | 2 published plates | Arya 1 | 0.471 | 0.515 |
 | 2 published plates | Builder V2 | 0.895 | 0.968 |
 
-These are seven images, so expect to correct outlines, and check them on stem
-phloem too, for which no test results are given. Details and the known failures are
-in [`docs/ML.md`](docs/ML.md).
+These are limited test images, so expect to correct outlines, and try the different
+models on your own images. Details and the known limits are in
+[`docs/ML.md`](docs/ML.md).
 
 ## Using the app
 
@@ -96,7 +95,7 @@ micrographs, their corrected outlines and their results together.
 The smallest and largest pore area that count are set for each image from the
 pores found in it. Typing a limit under "Pore selection conditions" replaces
 that. One sieve tube per image is analyzed unless "Detect every sieve tube in the
-frame" is ticked.
+frame" is selected.
 
 Each open image has a tab that keeps its outlines, settings and undo history. A
 running analysis can be cancelled, and results saved before that are kept.
